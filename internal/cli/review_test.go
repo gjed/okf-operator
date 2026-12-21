@@ -38,7 +38,7 @@ func TestReviewHelp(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	for _, f := range []string{"-knowledge-repo", "-pr", "-plan", "-review-model-base-url", "-review-model", "-max-tokens-per-page", "-app-id"} {
+	for _, f := range []string{"-knowledge-repo", "-pr", "-plan", "-review-model-base-url", "-review-model", "-review-temperature", "-max-tokens-per-page", "-app-id"} {
 		if !strings.Contains(out, "  "+f+" ") {
 			t.Errorf("help does not list %s:\n%s", f, out)
 		}
@@ -64,6 +64,8 @@ func TestReviewUsageErrors(t *testing.T) {
 			map[string]string{EnvModelBaseURL: model.URL, EnvModel: "w1"},
 			[]string{"--review-model-base-url", EnvReviewModelBaseURL, "--review-model", EnvReviewModel}},
 		{"zero budget", reviewArgs(planFile, model.URL, "--max-tokens-per-page", "0"), nil, []string{"--max-tokens-per-page 0"}},
+		{"bad temperature", reviewArgs(planFile, model.URL, "--review-temperature", "warm"), nil, []string{"--review-temperature", "warm"}},
+		{"negative temperature from env", reviewArgs(planFile, model.URL), map[string]string{EnvReviewTemperature: "-1"}, []string{"--review-temperature", "-1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -127,6 +129,46 @@ func TestReviewEndToEnd(t *testing.T) {
 
 // TestReviewKeyEchoedInReplyRedacted checks that a successful reply quoting
 // the reviewer key as an unsupported sentence does not put the key in the result.
+// TestReviewTemperature checks that the temperature reaches the reviewer only
+// when set, by flag or environment, and that the flag wins.
+func TestReviewTemperature(t *testing.T) {
+	tests := []struct {
+		name string
+		env  string
+		args []string
+		want any // nil: the key must be absent
+	}{
+		{"unset", "", nil, nil},
+		{"flag", "", []string{"--review-temperature", "0"}, float64(0)},
+		{"env", "0.5", nil, 0.5},
+		{"flag wins over env", "0.5", []string{"--review-temperature", "0.2"}, 0.2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, planFile := reviewFixture(t)
+			t.Setenv("GITHUB_TOKEN", "ghp_test0123456789")
+			t.Setenv(EnvReviewTemperature, tt.env)
+			model := newModelStub(t, func(*http.Request) (int, string) { return http.StatusOK, reviewSupported })
+			code, _, errOut := runCLI(t, BuildInfo{}, reviewArgs(planFile, model.URL, tt.args...)...)
+			if code != 0 {
+				t.Fatalf("exit %d, stderr:\n%s", code, errOut)
+			}
+			reqs := model.requests()
+			if len(reqs) != 1 {
+				t.Fatalf("model requests = %d, want 1", len(reqs))
+			}
+			var body map[string]any
+			if err := json.Unmarshal(reqs[0].Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := body["temperature"]
+			if tt.want == nil && ok || tt.want != nil && got != tt.want {
+				t.Errorf("temperature = %v (present %v), want %v", got, ok, tt.want)
+			}
+		})
+	}
+}
+
 func TestReviewKeyEchoedInReplyRedacted(t *testing.T) {
 	_, planFile := reviewFixture(t)
 	const reviewKey = "sk-review-KEY-0a1b2c3d4e5f6789"

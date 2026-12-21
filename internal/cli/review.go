@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 
 	gogithub "github.com/google/go-github/v93/github"
 
@@ -23,6 +24,7 @@ const (
 	EnvReviewModelBaseURL = "OKF_REVIEW_MODEL_BASE_URL"
 	EnvReviewModel        = "OKF_REVIEW_MODEL"
 	EnvReviewModelAPIKey  = "OKF_REVIEW_MODEL_API_KEY"
+	EnvReviewTemperature  = "OKF_REVIEW_TEMPERATURE"
 )
 
 var reviewCommand = Command{
@@ -42,6 +44,7 @@ func runReview(ctx context.Context, env Env, args []string) error {
 	planFile := fs.String("plan", "", "plan JSON `file` of the run that produced the PR, or - for stdin (required)")
 	baseURL := fs.String("review-model-base-url", "", "OpenAI-compatible API base `url` of the reviewer (default $"+EnvReviewModelBaseURL+")")
 	modelName := fs.String("review-model", "", "reviewer model `name` (default $"+EnvReviewModel+")")
+	temperature := fs.String("review-temperature", "", "reviewer sampling `temperature`; sent only when set (default $"+EnvReviewTemperature+")")
 	maxTokens := fs.Int("max-tokens-per-page", 16000, "most model tokens for the review of one page")
 	var app github.AppFlags
 	app.Register(fs)
@@ -60,6 +63,9 @@ func runReview(ctx context.Context, env Env, args []string) error {
 	if *modelName == "" {
 		*modelName = os.Getenv(EnvReviewModel)
 	}
+	if *temperature == "" {
+		*temperature = os.Getenv(EnvReviewTemperature)
+	}
 	errs := []error{checkGateFlags(fs, *kbRepo, *pr, *planFile)}
 	if *baseURL == "" {
 		errs = append(errs, fmt.Errorf("missing reviewer model endpoint: set --review-model-base-url or %s", EnvReviewModelBaseURL))
@@ -69,6 +75,14 @@ func runReview(ctx context.Context, env Env, args []string) error {
 	}
 	if *maxTokens < 1 {
 		errs = append(errs, fmt.Errorf("--max-tokens-per-page %d must be at least 1", *maxTokens))
+	}
+	var temp *float64
+	if *temperature != "" {
+		v, err := strconv.ParseFloat(*temperature, 64)
+		if err != nil || v < 0 {
+			errs = append(errs, fmt.Errorf("--review-temperature %q must be a number of at least 0", *temperature))
+		}
+		temp = &v
 	}
 	if err := errors.Join(errs...); err != nil {
 		return usage(err)
@@ -109,7 +123,7 @@ func runReview(ctx context.Context, env Env, args []string) error {
 	r, err := review.Run(ctx, review.Deps{
 		Reader:           gate.GitHubReader{Clients: kbClients},
 		Source:           plan.GitHubDiffer{Clients: srcClients},
-		Model:            &model.Client{BaseURL: *baseURL, Model: *modelName, APIKey: apiKey, Redact: secrets.Redact},
+		Model:            &model.Client{BaseURL: *baseURL, Model: *modelName, APIKey: apiKey, Temperature: temp, Redact: secrets.Redact},
 		ModelName:        *modelName,
 		MaxTokensPerPage: *maxTokens,
 		Logger:           logger,

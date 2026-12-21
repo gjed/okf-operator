@@ -29,11 +29,14 @@ var defaultHTTP = &http.Client{Timeout: requestTimeout}
 
 // Client calls a chat completions endpoint.
 type Client struct {
-	BaseURL string              // e.g. http://localhost:11434/v1; requests go to BaseURL + "/chat/completions"
-	Model   string              // model name sent with each request
-	APIKey  string              // optional; when empty no Authorization header is sent
-	HTTP    *http.Client        // nil → 5-minute timeout client
-	Redact  func(string) string // optional; applied to error messages; nil → identity
+	BaseURL string       // e.g. http://localhost:11434/v1; requests go to BaseURL + "/chat/completions"
+	Model   string       // model name sent with each request
+	APIKey  string       // optional; when empty no Authorization header is sent
+	HTTP    *http.Client // nil → 5-minute timeout client
+	// Temperature is sent only when non-nil; nil leaves the endpoint's default,
+	// since Claude 4.7 and later reject values below 1.
+	Temperature *float64
+	Redact      func(string) string // optional; applied to error messages; nil → identity
 }
 
 // Request is one system and user message pair with an output token budget.
@@ -61,10 +64,11 @@ type message struct {
 }
 
 type chatRequest struct {
-	Model     string    `json:"model"`
-	Messages  []message `json:"messages"`
-	MaxTokens int       `json:"max_tokens"`
-	Stream    bool      `json:"stream"`
+	Model       string    `json:"model"`
+	Messages    []message `json:"messages"`
+	Temperature *float64  `json:"temperature,omitempty"`
+	MaxTokens   int       `json:"max_tokens"`
+	Stream      bool      `json:"stream"`
 }
 
 type chatResponse struct {
@@ -88,8 +92,9 @@ func (c *Client) Complete(ctx context.Context, r Request) (Reply, error) {
 			{Role: "system", Content: r.System},
 			{Role: "user", Content: r.User},
 		},
-		MaxTokens: r.MaxTokens,
-		Stream:    false,
+		Temperature: c.Temperature,
+		MaxTokens:   r.MaxTokens,
+		Stream:      false,
 	})
 	if err != nil {
 		return Reply{}, c.fail("encode request", err)
