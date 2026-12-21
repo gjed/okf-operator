@@ -61,11 +61,10 @@ type message struct {
 }
 
 type chatRequest struct {
-	Model       string    `json:"model"`
-	Messages    []message `json:"messages"`
-	Temperature int       `json:"temperature"`
-	MaxTokens   int       `json:"max_tokens"`
-	Stream      bool      `json:"stream"`
+	Model     string    `json:"model"`
+	Messages  []message `json:"messages"`
+	MaxTokens int       `json:"max_tokens"`
+	Stream    bool      `json:"stream"`
 }
 
 type chatResponse struct {
@@ -89,9 +88,8 @@ func (c *Client) Complete(ctx context.Context, r Request) (Reply, error) {
 			{Role: "system", Content: r.System},
 			{Role: "user", Content: r.User},
 		},
-		Temperature: 0,
-		MaxTokens:   r.MaxTokens,
-		Stream:      false,
+		MaxTokens: r.MaxTokens,
+		Stream:    false,
 	})
 	if err != nil {
 		return Reply{}, c.fail("encode request", err)
