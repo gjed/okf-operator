@@ -49,8 +49,8 @@ func TestCompleteRequestShape(t *testing.T) {
 	if gotBody["model"] != "m1" || gotBody["stream"] != false {
 		t.Errorf("model/stream = %v/%v", gotBody["model"], gotBody["stream"])
 	}
-	if gotBody["temperature"] != float64(0) {
-		t.Errorf("temperature = %v, want 0", gotBody["temperature"])
+	if _, ok := gotBody["temperature"]; ok {
+		t.Error("request carries temperature; Claude 4.7+ endpoints reject values below 1")
 	}
 	if gotBody["max_tokens"] != float64(77) {
 		t.Errorf("max_tokens = %v, want 77", gotBody["max_tokens"])
