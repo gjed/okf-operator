@@ -220,3 +220,20 @@ func TestCompleteTransportErrorRedacted(t *testing.T) {
 		t.Errorf("error leaks key: %q", err)
 	}
 }
+
+func TestCompleteTemperatureSentWhenSet(t *testing.T) {
+	var gotBody map[string]any
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &gotBody)
+		_, _ = io.WriteString(w, okBody)
+	})
+	zero := 0.0
+	c := &Client{BaseURL: srv.URL, Model: "m1", Temperature: &zero}
+	if _, err := c.Complete(context.Background(), Request{System: "s", User: "u", MaxTokens: 1}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if v, ok := gotBody["temperature"]; !ok || v != float64(0) {
+		t.Errorf("temperature = %v (present %v), want 0", v, ok)
+	}
+}

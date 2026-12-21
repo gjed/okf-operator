@@ -275,10 +275,11 @@ The reviewer model is configured apart from the writer and never falls back to t
 | `--plan file`                        | Plan JSON of the run that produced the PR, `-` for stdin (required)                   |
 | `--review-model-base-url url`        | OpenAI-compatible API base URL of the reviewer (default `$OKF_REVIEW_MODEL_BASE_URL`) |
 | `--review-model name`                | Reviewer model name (default `$OKF_REVIEW_MODEL`)                                     |
+| `--review-temperature t`             | Reviewer sampling temperature, sent only when set (default `$OKF_REVIEW_TEMPERATURE`) |
 | `--max-tokens-per-page n`            | Most model tokens for the review of one page (default 16000)                          |
 | `--app-id`, `--app-private-key-file` | GitHub App credentials, see [GitHub access](docs/github-app.md)                       |
 
-The reviewer API key comes only from `OKF_REVIEW_MODEL_API_KEY`.
+The reviewer API key comes only from `OKF_REVIEW_MODEL_API_KEY`. `write` never sends `temperature`, and `review` sends it only when `--review-temperature` is set, because Claude 4.7 and later reject values below 1. Set `--review-temperature 0` on an endpoint that accepts it to make the verdict repeatable.
 
 ### approve
 
