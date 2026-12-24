@@ -588,6 +588,10 @@ func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHu
 		}
 	}
 	left = append(left, capPages(sub, maxPages)...)
+	// Refuse before the model is called for the other pages.
+	if err := propose.CheckCoverage(sub, left, conflicts); err != nil {
+		return nil, err
+	}
 	rep, err := write.Run(ctx, sub, r.writeDeps(differ, writerKey, dir))
 	if err != nil {
 		return nil, err

@@ -622,3 +622,25 @@ func TestRunnerDoesNotReviewAPushAfterARegenerationFromProvenance(t *testing.T) 
 		}
 	}
 }
+
+// A conflicting path that is not a route target refuses the repair before the
+// model is called for the other conflicting pages.
+func TestRunnerRefusesARepairBeforeTheModelCall(t *testing.T) {
+	for name, heading := range map[string]string{"over the range": "acme/api", "from provenance": "reconcile acme/api"} {
+		t.Run(name, func(t *testing.T) {
+			fake, m, r, head, n := botPRFixture(t, "", "dirty")
+			fake.SetPullBody("acme/kb", n, "<!-- okf:range "+runBase+".."+head+" -->\n### "+heading+"\n")
+			fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+			fake.SetFile("acme/kb", "main", "product/other.md", humanPage)
+			botHead := fake.Ref("acme/kb", "okf/acme/api")
+
+			st := runSource(t, r)
+			if !strings.HasPrefix(st.LastError, "repair: ") || !strings.Contains(st.LastError, "the conflicting pages are") {
+				t.Fatalf("status = %+v", st)
+			}
+			if m.calls != 0 || fake.Ref("acme/kb", "okf/acme/api") != botHead {
+				t.Fatalf("model calls = %d, want a refusal without one", m.calls)
+			}
+		})
+	}
+}

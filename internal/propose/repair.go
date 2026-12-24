@@ -200,18 +200,28 @@ func diffTrees(base, def, head map[string]Entry) (conflicts []string, take map[s
 	return conflicts, take
 }
 
+// CheckCoverage fails unless the pages of p and the pages left out are
+// together the conflicting pages, which are sorted. A RegenerateFunc calls it
+// before it calls the model.
+func CheckCoverage(p *plan.Plan, left []LeftPage, conflicts []string) error {
+	planned, out := planPaths(p), []string{}
+	for _, l := range left {
+		out = append(out, l.Path)
+	}
+	covered := slices.Concat(planned, out)
+	slices.Sort(covered)
+	if !slices.Equal(covered, conflicts) {
+		return fmt.Errorf("the regeneration plan has pages %v and leaves out %v, the conflicting pages are %v", planned, out, conflicts)
+	}
+	return nil
+}
+
 // regeneratedFiles checks that rg covers exactly the conflicting pages, as
 // planned or left out, and returns the content to commit for each page write
 // changed, restamped or created, verified against the default branch tree.
 func regeneratedFiles(rg *Regenerated, conflicts []string, def map[string]Entry) (map[string]File, error) {
-	planned, left := planPaths(rg.Plan), []string{}
-	for _, l := range rg.Left {
-		left = append(left, l.Path)
-	}
-	covered := slices.Concat(planned, left)
-	slices.Sort(covered)
-	if !slices.Equal(covered, conflicts) {
-		return nil, fmt.Errorf("the regeneration plan has pages %v and leaves out %v, the conflicting pages are %v", planned, left, conflicts)
+	if err := CheckCoverage(rg.Plan, rg.Left, conflicts); err != nil {
+		return nil, err
 	}
 	if err := Agree(rg.Plan, rg.Report); err != nil {
 		return nil, err
