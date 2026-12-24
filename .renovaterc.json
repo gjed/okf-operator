@@ -14,6 +14,12 @@
       "groupName": "Go dependencies"
     },
     {
+      "description": ["Hold k8s.io modules below v0.38: v0.38 uses structured-merge-diff v7, while controller-runtime v0.25 is built on k8s.io v0.37 and structured-merge-diff v6 and does not compile against it. Remove once a controller-runtime release is built on k8s.io v0.38. See https://github.com/gjed/okf-operator/issues/78"],
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["k8s.io/api", "k8s.io/apimachinery", "k8s.io/client-go"],
+      "allowedVersions": "<0.38.0"
+    },
+    {
       "matchManagers": ["npm"],
       "matchFileNames": ["pnpm-lock.yaml"],
       "groupName": "semantic-release plugins",
