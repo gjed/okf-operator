@@ -51,6 +51,25 @@ spec:
               KnowledgeBaseSpec is a knowledge repository and the credentials that write
               and review it.
             properties:
+              limits:
+                description: Limits bound the model work of one run.
+                properties:
+                  maxPages:
+                    default: 10
+                    description: MaxPages is the most update and create pages in one
+                      run.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  maxTokensPerPage:
+                    default: 16000
+                    description: |-
+                      MaxTokensPerPage is the most model tokens for one page, for write and
+                      for review.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
               repository:
                 description: Repository is the knowledge repo, owner/name.
                 pattern: ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$

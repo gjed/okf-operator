@@ -107,6 +107,9 @@ spec:
       baseURL: http://ollama.models:11434/v1
       name: qwen2.5:7b
   webhookSecretRef: {name: knowledge-webhook}
+  limits:                     # optional
+    maxPages: 10              # default
+    maxTokensPerPage: 16000   # default
 ---
 apiVersion: okf.dev/v1alpha1
 kind: Source
@@ -118,6 +121,13 @@ spec:
   requeueInterval: 1h       # default
   reconcileInterval: 168h   # default, weekly; 0s disables the schedule, not recovery
 ```
+
+`limits` bounds the model work of one run, see [Budget](write.md#budget). Both values are at least 1.
+
+- `maxPages`: the most `update` and `create` pages in one run. A run over it fails at `write`.
+- `maxTokensPerPage`: the most tokens for one page, for `write` and for `review`; the review prompt holds the page before and after plus the diffs. A page over it is dropped with `over_budget` and the others are proposed. What the prompt does not use is sent to the model endpoint as `max_tokens`, so a limit above the model's context window or output cap can make the endpoint reject the call.
+
+After upgrading from a release without `limits`, apply the CRDs, see [Install](#install).
 
 Secrets are referenced by name only and hold fixed keys:
 
@@ -195,7 +205,7 @@ A `plan` run that fails because the cursor diverged from the source history (a f
 - `reconcileInterval: 0s` disables the schedule and the retries of scheduled reconciles, not recovery, which is the only way out of a diverged cursor.
 - A source HEAD that is behind the cursor does not start a recovery, because `reconcile` refuses to move the cursor back. The `Source` recovers when its HEAD moves past the cursor again, or diverges from it.
 - A diverged range found while [repairing a bot PR](state.md#repairing-a-bot-pr) does not start one either: `reconcile` would go through the same repair first. Resolve that PR by hand or close it.
-- A recovery that selects more than 10 pages ([issue 75](https://github.com/gjed/okf-operator/issues/75)) or a page over the token budget ([issue 74](https://github.com/gjed/okf-operator/issues/74)) still fails and backs off.
+- A recovery that selects more than `maxPages` pages ([issue 75](https://github.com/gjed/okf-operator/issues/75)) still fails and backs off. A page over the token budget is only dropped.
 
 ### Serialisation
 

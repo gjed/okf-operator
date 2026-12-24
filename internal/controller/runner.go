@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -31,11 +32,22 @@ import (
 	"github.com/gjed/okf-operator/internal/write"
 )
 
-// Limits of one write and review run, the CLI defaults.
+// Defaults for unset KnowledgeBase limits, the CLI defaults. The CRD applies
+// the same ones to a limits block.
 const (
-	maxPages         = 10
-	maxTokensPerPage = 16000
+	DefaultMaxPages         = 10
+	DefaultMaxTokensPerPage = 16000
 )
+
+// limits are kb's limits with the defaults applied: an object stored under an
+// older CRD has none.
+func limits(kb *v1alpha1.KnowledgeBase) (maxPages, maxTokensPerPage int) {
+	var l v1alpha1.Limits
+	if kb.Spec.Limits != nil {
+		l = *kb.Spec.Limits
+	}
+	return cmp.Or(int(l.MaxPages), DefaultMaxPages), cmp.Or(int(l.MaxTokensPerPage), DefaultMaxTokensPerPage)
+}
 
 // Runner is the in-process Pipeline: it calls the stage packages directly,
 // never the CLI.
@@ -441,6 +453,7 @@ func regate(ctx context.Context, s prStages, out *Outcome) error {
 // writeDeps are the inputs of write.Run on the checkout in dir.
 func (r *run) writeDeps(differ plan.GitHubDiffer, writerKey, dir string) write.Deps {
 	m := r.job.KnowledgeBase.Spec.Writer.Model
+	maxPages, maxTokensPerPage := limits(r.job.KnowledgeBase)
 	return write.Deps{
 		Source:           differ,
 		Model:            r.model(m, writerKey),
@@ -560,6 +573,7 @@ func (g *githubPRStages) Review(ctx context.Context) (*gate.Review, error) {
 		if err != nil {
 			return nil, err
 		}
+		_, maxTokensPerPage := limits(g.job.KnowledgeBase)
 		res, err := review.Run(ctx, review.Deps{
 			Reader:           gate.GitHubReader{Clients: g.kbRead},
 			Source:           plan.GitHubDiffer{Clients: g.srcRead},
