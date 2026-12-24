@@ -1,3 +1,5 @@
+# Proposal
+
 ## Why
 
 When `write` drops a page, the cursor still passes the range. A later `plan` run that updates the page stamps `source_sha` at its own end and keeps the dropped file in `routed_paths`, so `reconcile` finds the page current and the dropped change is never shown to the model ([#83](https://github.com/gjed/okf-operator/issues/83)).

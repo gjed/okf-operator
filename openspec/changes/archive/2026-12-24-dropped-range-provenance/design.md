@@ -1,3 +1,5 @@
+# Design
+
 ## Context
 
 `routed_paths` is the only per-file state a page carries. `reconcile` already plans a routed file that it does not list as `widened` and sends it whole, so leaving a file out is enough to get it shown again.
