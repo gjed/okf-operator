@@ -295,6 +295,8 @@ func TestRunSecondRunOnBotBranch(t *testing.T) {
 	if p.Pages[0].State != plan.StateUpdate {
 		t.Fatalf("bot-branch plan = %+v, want update", p.Pages)
 	}
+	// The page is already at head, ahead of the plan's from.
+	e.gh.SetCompare(testSource, testHead, testCursor, []byte(`{"status":"behind","files":[]}`))
 	e.llm.push(respond(strings.Replace(newPage, "a thing", "two things", 1)))
 	rep, err := e.run(p)
 	if err != nil {

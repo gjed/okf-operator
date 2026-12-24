@@ -126,7 +126,7 @@ An existing page whose routes match no file at `to` and whose provenance `source
 
 #### Scenario: Routed paths in an entry
 
-- **WHEN** a stale page's route matches `src/a.go` and `src/b.go` at `to` and only `src/b.go` changed
+- **WHEN** a stale page's route matches `src/a.go` and `src/b.go` at `to`, it records both and only `src/b.go` changed
 - **THEN** its entry has `routed_paths: [src/a.go, src/b.go]` and the plan page has `source_paths: [src/b.go]`
 
 ### Requirement: Plan version 1 unchanged
@@ -154,7 +154,7 @@ Each `reconcile` run SHALL annotate the dispatcher's `reconcile` span with the s
 
 ### Requirement: Widened routes
 
-An existing routed page with a recorded `routed_paths`, a `source_sha` that equals `to` or is an ancestor of it, and a path routed to it at `to` that is absent from `routed_paths` and unchanged since `source_sha` SHALL be planned as `update` with reason `widened`, evidence `files` and no `base`. Its `source_paths` SHALL be those new paths plus the paths routed to it at `to` that changed since `source_sha`.
+A new path is a path routed to a page at `to` that is absent from its `routed_paths` and that the comparison `source_sha...to` reports neither as `added` nor as `renamed` from a path in `routed_paths`. An existing routed page with a recorded `routed_paths`, a `source_sha` that equals `to` or is an ancestor of it, and a new path SHALL be planned as `update` with reason `widened`, evidence `files` and no `base`. Its `source_paths` SHALL be the new paths plus the paths routed to it at `to` that changed since `source_sha`.
 
 #### Scenario: Route widened to an unchanged file
 
@@ -170,6 +170,11 @@ An existing routed page with a recorded `routed_paths`, a `source_sha` that equa
 
 - **WHEN** a page records `routed_paths: [src/a.go]` and `src/b.go`, routed to it, was added since its `source_sha`
 - **THEN** the page is planned with reason `stale`, evidence `hunks` and `src/b.go` in `source_paths`
+
+#### Scenario: Left-out file modified since source_sha
+
+- **WHEN** a page records `routed_paths: [src/b.go]` and `src/a.go`, routed to it, was modified since its `source_sha`
+- **THEN** the page is planned with reason `widened`, evidence `files` and `src/a.go` in `source_paths`
 
 ### Requirement: Widened routes wait for deletions
 

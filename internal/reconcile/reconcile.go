@@ -182,14 +182,15 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 		}
 	}
 	// added lists the routed paths at to that the page's recorded routed set
-	// lacks and that are not in changed. It is empty when the set is unknown.
-	added := func(changed map[string]bool) []string {
+	// lacks and that no patch in complete shows whole. It is empty when the set
+	// is unknown.
+	added := func(complete map[string]bool) []string {
 		if pg.prov.RoutedPaths == nil {
 			return nil
 		}
 		var out []string
 		for _, sp := range m.SourcePaths {
-			if !changed[sp] && !slices.Contains(pg.prov.RoutedPaths, sp) {
+			if !complete[sp] && !slices.Contains(pg.prov.RoutedPaths, sp) {
 				out = append(out, sp)
 			}
 		}
@@ -238,9 +239,13 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 	var paths []string
 	renamedFrom := map[string]bool{}
 	changed := map[string]bool{}
+	complete := map[string]bool{}
 	for _, ch := range c.changed {
 		paths = append(paths, ch.Path)
 		changed[ch.Path] = true
+		if ch.Complete(pg.prov.RoutedPaths) {
+			complete[ch.Path] = true
+		}
 		if ch.PreviousPath != "" {
 			paths = append(paths, ch.PreviousPath)
 			renamedFrom[ch.PreviousPath] = true
@@ -253,9 +258,9 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 		}
 	}
 	// A routed path absent at to was removed or renamed away: only hunks show
-	// that to the model, so a widened route waits for the next run.
+	// that to the model, so the paths the page lacks wait for the next run.
 	gone := slices.ContainsFunc(sources, func(sp string) bool { return !slices.Contains(m.SourcePaths, sp) })
-	newPaths := added(changed)
+	newPaths := added(complete)
 	if len(newPaths) > 0 && !gone {
 		return widened(changed, newPaths), nil
 	}

@@ -58,6 +58,14 @@ Each reply must be a valid OKF concept page: frontmatter that is a YAML mapping,
 
 `routed_paths` is what lets `reconcile` notice a route widened to unchanged files; see [Reconciling a source](reconcile.md#widened-routes). `write` sets it to the reconcile entry's `routed_paths` when the plan has one. Otherwise it takes the page's current `routed_paths`, adds the page's `source_paths` and drops the files the plan's `changed_paths` report as removed or renamed away. A created page records its `source_paths`. A page that has no `routed_paths` yet keeps none, and a model-written value is removed. The current page goes into the prompt without `routed_paths`, so a broad route does not count against `--max-tokens-per-page`.
 
+In a `plan` run, `routed_paths` never gains a file the page has not seen. A dropped page keeps its older `source_sha`, so when a later run updates it, `write` compares that `source_sha` with the plan's `from` and leaves the files listed there out of `routed_paths`. A file that is not listed comes back only when the patch holds all of it, because it was added or renamed from a listed file. The next `reconcile` sends the others whole. This costs one compare call per distinct older `source_sha`, and a compare error fails the run before any model call.
+
+- A comparison that diverged or lists 300 or more files leaves out every file.
+- A page answered `NO_CHANGE` in a `plan` run also keeps its older `source_sha`, so a later update can cost one extra model call on the next `reconcile`.
+- A file removed in the skipped range leaves `routed_paths` too: whole files cannot show a deletion, so the page may still describe it.
+- A page without `routed_paths` is not protected: a dropped change to it is lost after a later update. To force a refresh, remove its `source_sha` so that `reconcile` backfills it.
+- A create records its `source_paths` even if an earlier create of the page was dropped.
+
 Other frontmatter keys keep their order and values. In a `plan` run, a reply that matches the current page apart from these keys counts as unchanged and the file is not touched. A reconcile plan re-stamps such a page instead, see [Reconcile plans](#reconcile-plans).
 
 ## Budget
