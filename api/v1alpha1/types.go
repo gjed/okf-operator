@@ -21,7 +21,38 @@ type SecretRef struct {
 	Name string `json:"name"`
 }
 
+// DefaultAudience is the audience of the ServiceAccount token a federation
+// block exchanges when it names none.
+const DefaultAudience = "https://api.anthropic.com"
+
+// Federation authenticates to the Claude API with Workload Identity
+// Federation: the controller exchanges a token of its own ServiceAccount for a
+// short-lived access token. No field is secret.
+type Federation struct {
+	// RuleID is the federation rule, fdrl_...
+	// +kubebuilder:validation:MinLength=1
+	RuleID string `json:"ruleID"`
+	// OrganizationID is the Anthropic organization's UUID.
+	// +kubebuilder:validation:MinLength=1
+	OrganizationID string `json:"organizationID"`
+	// ServiceAccountID is the rule's Anthropic service account, svac_...
+	// +optional
+	ServiceAccountID string `json:"serviceAccountID,omitempty"`
+	// WorkspaceID is the workspace of the token, wrkspc_..., needed when the
+	// rule covers more than one.
+	// +optional
+	WorkspaceID string `json:"workspaceID,omitempty"`
+	// Audience is the audience of the ServiceAccount token, the one the rule
+	// matches.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:default="https://api.anthropic.com"
+	// +optional
+	Audience string `json:"audience,omitempty"`
+}
+
 // Model is an OpenAI-compatible model endpoint.
+// +kubebuilder:validation:XValidation:rule="!(has(self.apiKeySecretRef) && has(self.federation))",message="apiKeySecretRef and federation are mutually exclusive"
+// +kubebuilder:validation:XValidation:rule="!has(self.federation) || (isURL(self.baseURL) && url(self.baseURL).getScheme() == 'https' && url(self.baseURL).getHost() in ['api.anthropic.com', 'api.anthropic.com:443'])",message="baseURL must be on https://api.anthropic.com when federation is set"
 type Model struct {
 	// BaseURL is the API base URL, e.g. http://ollama:11434/v1.
 	// +kubebuilder:validation:MinLength=1
@@ -32,6 +63,10 @@ type Model struct {
 	// APIKeySecretRef names a Secret whose api-key is the model API key.
 	// +optional
 	APIKeySecretRef *SecretRef `json:"apiKeySecretRef,omitempty"`
+	// Federation authenticates with Workload Identity Federation instead of
+	// an API key.
+	// +optional
+	Federation *Federation `json:"federation,omitempty"`
 }
 
 // Identity is a GitHub App and the model it drives.
