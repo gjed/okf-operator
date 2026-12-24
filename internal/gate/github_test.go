@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 
 	"github.com/gjed/okf-operator/internal/github/githubtest"
 )
@@ -60,7 +60,7 @@ func TestPullRequestHeadMoved(t *testing.T) {
 	f.fake.SetPull(kbRepo, prNumber, githubtest.Pull{Head: headSHA, BaseRef: "main"})
 	f.fake.SetPullFiles(kbRepo, prNumber, f.files)
 	u := f.fake.APIURL()
-	c, err := gogithub.NewClient(gogithub.WithHTTPClient(&http.Client{Transport: moveHead{f.fake}}), gogithub.WithURLs(&u, nil))
+	c, err := gogithub.NewClient(gogithub.WithTransport(moveHead{f.fake}), gogithub.WithURLs(&u, nil))
 	if err != nil {
 		t.Fatal(err)
 	}

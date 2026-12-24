@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 // MergeStateUnknown is the mergeable_state GitHub reports while it computes
