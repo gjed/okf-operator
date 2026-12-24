@@ -105,6 +105,40 @@ spec:
                         description: BaseURL is the API base URL, e.g. http://ollama:11434/v1.
                         minLength: 1
                         type: string
+                      federation:
+                        description: |-
+                          Federation authenticates with Workload Identity Federation instead of
+                          an API key.
+                        properties:
+                          audience:
+                            default: https://api.anthropic.com
+                            description: |-
+                              Audience is the audience of the ServiceAccount token, the one the rule
+                              matches.
+                            minLength: 1
+                            type: string
+                          organizationID:
+                            description: OrganizationID is the Anthropic organization's
+                              UUID.
+                            minLength: 1
+                            type: string
+                          ruleID:
+                            description: RuleID is the federation rule, fdrl_...
+                            minLength: 1
+                            type: string
+                          serviceAccountID:
+                            description: ServiceAccountID is the rule's Anthropic
+                              service account, svac_...
+                            type: string
+                          workspaceID:
+                            description: |-
+                              WorkspaceID is the workspace of the token, wrkspc_..., needed when the
+                              rule covers more than one.
+                            type: string
+                        required:
+                        - organizationID
+                        - ruleID
+                        type: object
                       name:
                         description: Name is the model name.
                         minLength: 1
@@ -113,6 +147,14 @@ spec:
                     - baseURL
                     - name
                     type: object
+                    x-kubernetes-validations:
+                    - message: apiKeySecretRef and federation are mutually exclusive
+                      rule: '!(has(self.apiKeySecretRef) && has(self.federation))'
+                    - message: baseURL must be on https://api.anthropic.com when federation
+                        is set
+                      rule: '!has(self.federation) || (isURL(self.baseURL) && url(self.baseURL).getScheme()
+                        == ''https'' && url(self.baseURL).getHost() in [''api.anthropic.com'',
+                        ''api.anthropic.com:443''])'
                 required:
                 - appSecretRef
                 - model
@@ -158,6 +200,40 @@ spec:
                         description: BaseURL is the API base URL, e.g. http://ollama:11434/v1.
                         minLength: 1
                         type: string
+                      federation:
+                        description: |-
+                          Federation authenticates with Workload Identity Federation instead of
+                          an API key.
+                        properties:
+                          audience:
+                            default: https://api.anthropic.com
+                            description: |-
+                              Audience is the audience of the ServiceAccount token, the one the rule
+                              matches.
+                            minLength: 1
+                            type: string
+                          organizationID:
+                            description: OrganizationID is the Anthropic organization's
+                              UUID.
+                            minLength: 1
+                            type: string
+                          ruleID:
+                            description: RuleID is the federation rule, fdrl_...
+                            minLength: 1
+                            type: string
+                          serviceAccountID:
+                            description: ServiceAccountID is the rule's Anthropic
+                              service account, svac_...
+                            type: string
+                          workspaceID:
+                            description: |-
+                              WorkspaceID is the workspace of the token, wrkspc_..., needed when the
+                              rule covers more than one.
+                            type: string
+                        required:
+                        - organizationID
+                        - ruleID
+                        type: object
                       name:
                         description: Name is the model name.
                         minLength: 1
@@ -166,6 +242,14 @@ spec:
                     - baseURL
                     - name
                     type: object
+                    x-kubernetes-validations:
+                    - message: apiKeySecretRef and federation are mutually exclusive
+                      rule: '!(has(self.apiKeySecretRef) && has(self.federation))'
+                    - message: baseURL must be on https://api.anthropic.com when federation
+                        is set
+                      rule: '!has(self.federation) || (isURL(self.baseURL) && url(self.baseURL).getScheme()
+                        == ''https'' && url(self.baseURL).getHost() in [''api.anthropic.com'',
+                        ''api.anthropic.com:443''])'
                 required:
                 - appSecretRef
                 - model

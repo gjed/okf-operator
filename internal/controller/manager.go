@@ -26,6 +26,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/gjed/okf-operator/api/v1alpha1"
+	"github.com/gjed/okf-operator/internal/wif"
+)
+
+// The environment variables that name the controller's own Pod namespace and
+// ServiceAccount, which workload identity federation needs.
+const (
+	EnvPodNamespace   = "OKF_POD_NAMESPACE"
+	EnvServiceAccount = "OKF_SERVICE_ACCOUNT"
 )
 
 // Options configure the controller manager.
@@ -39,6 +47,9 @@ type Options struct {
 	// Namespace limits the watched namespace; "" watches all.
 	Namespace   string
 	Concurrency int
+	// ServiceAccount is the controller's own; with either part empty, a model
+	// with a federation block fails its run.
+	ServiceAccount types.NamespacedName
 	// Pipeline runs one Source; nil uses a Runner with APIURL and ToolVersion.
 	Pipeline    Pipeline
 	APIURL      string
@@ -106,10 +117,14 @@ func Run(ctx context.Context, o Options) error {
 	tracker := NewTracker()
 	pipeline := o.Pipeline
 	if pipeline == nil {
-		pipeline = &Runner{
+		runner := &Runner{
 			Secrets: mgr.GetAPIReader(), APIURL: o.APIURL, Checkout: TarballCheckout{},
 			ToolVersion: o.ToolVersion, Logger: o.Logger, Now: time.Now,
 		}
+		if o.ServiceAccount.Namespace != "" && o.ServiceAccount.Name != "" {
+			runner.Federation = &wif.Cache{Assertion: serviceAccountToken(mgr.GetClient(), o.ServiceAccount)}
+		}
+		pipeline = runner
 	}
 	rec := &SourceReconciler{
 		Client: mgr.GetClient(), Pipeline: pipeline, Recorder: mgr.GetEventRecorder("okf-operator"),

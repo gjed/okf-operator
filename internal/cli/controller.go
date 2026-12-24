@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"github.com/gjed/okf-operator/internal/controller"
 	"github.com/gjed/okf-operator/internal/github"
 )
@@ -63,6 +65,7 @@ func runController(ctx context.Context, env Env, args []string) error {
 		Concurrency:             *concurrency,
 		APIURL:                  apiURL,
 		ToolVersion:             version,
+		ServiceAccount:          types.NamespacedName{Namespace: os.Getenv(controller.EnvPodNamespace), Name: os.Getenv(controller.EnvServiceAccount)},
 		Logger:                  env.Logger,
 	})
 }

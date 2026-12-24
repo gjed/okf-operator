@@ -30,6 +30,7 @@ import (
 	"github.com/gjed/okf-operator/internal/reconcile"
 	"github.com/gjed/okf-operator/internal/review"
 	"github.com/gjed/okf-operator/internal/routing"
+	"github.com/gjed/okf-operator/internal/wif"
 	"github.com/gjed/okf-operator/internal/write"
 )
 
@@ -65,7 +66,7 @@ func droppedPages(rep *write.Report) []v1alpha1.DroppedPage {
 // never the CLI.
 //
 // SIMPLIFIED: every stage runs in the controller process, so the Pod holds
-// both Apps' keys and both model keys. Upgrade path: a Job per run, with the
+// both Apps' keys and both model keys or access tokens. Upgrade path: a Job per run, with the
 // review stages in their own Job, when each step needs separate Secrets.
 type Runner struct {
 	// Secrets reads Secrets, uncached.
@@ -78,6 +79,9 @@ type Runner struct {
 	TempDir string
 	// ModelHTTP is the model clients' HTTP client; nil is the model default.
 	ModelHTTP *http.Client
+	// Federation gets the access tokens of models with a federation block; nil
+	// when the controller does not know its own ServiceAccount.
+	Federation *wif.Cache
 	// MergePoll bounds the reads that wait for GitHub to compute a bot PR's
 	// merge state and to move its branch; the zero value is github.Poll's default.
 	MergePoll   github.Poll
@@ -203,7 +207,7 @@ func (r *run) pipeline(ctx context.Context) error {
 	if r.writer, err = appConfig(ctx, r.Secrets, ns, kb.Spec.Writer.AppSecretRef, r.APIURL, r.secrets); err != nil {
 		return r.fail(StageCredentials, err)
 	}
-	writerKey, err := modelKey(ctx, r.Secrets, ns, kb.Spec.Writer.Model.APIKeySecretRef, r.secrets)
+	writer, err := r.model(ctx, kb.Spec.Writer.Model)
 	if err != nil {
 		return r.fail(StageCredentials, err)
 	}
@@ -345,7 +349,7 @@ func (r *run) pipeline(ctx context.Context) error {
 						return nil, err
 					}
 					tree := reconcile.GitHubTree{Clients: srcRead}
-					rg, err := r.regenerate(ctx, rm, differ, tree, writerKey, repairDir, conflicts, from, to)
+					rg, err := r.regenerate(ctx, rm, differ, tree, writer, repairDir, conflicts, from, to)
 					if err == nil {
 						dropped = droppedPages(rg.Report)
 						for _, l := range rg.Left {
@@ -412,7 +416,7 @@ func (r *run) pipeline(ctx context.Context) error {
 	}
 
 	rep, err := stage(ctx, r, StageWrite, func(ctx context.Context) (*write.Report, error) {
-		return write.Run(ctx, p, r.writeDeps(differ, writerKey, dir))
+		return write.Run(ctx, p, r.writeDeps(differ, writer, dir))
 	})
 	if err != nil {
 		return err
@@ -521,12 +525,12 @@ func regate(ctx context.Context, s prStages, out *Outcome) error {
 }
 
 // writeDeps are the inputs of write.Run on the checkout in dir.
-func (r *run) writeDeps(differ plan.GitHubDiffer, writerKey, dir string) write.Deps {
+func (r *run) writeDeps(differ plan.GitHubDiffer, writer *model.Client, dir string) write.Deps {
 	m := r.job.KnowledgeBase.Spec.Writer.Model
 	maxPages, maxTokensPerPage := limits(r.job.KnowledgeBase)
 	return write.Deps{
 		Source:           differ,
-		Model:            r.model(m, writerKey),
+		Model:            writer,
 		Validator:        write.BaseValidator{},
 		KnowledgeDir:     dir,
 		ModelName:        m.Name,
@@ -550,7 +554,7 @@ func (c fixedCursor) Read(context.Context, string) (string, bool, error) { retur
 // them over the source range from..to and returns the plan of the whole range,
 // which is the plan behind the repaired head. When from is empty, or the range
 // is incomplete or diverged, it reconciles the pages at to instead.
-func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHubDiffer, tree reconcile.TreeLister, writerKey, dir string, conflicts []string, from, to string) (*propose.Regenerated, error) {
+func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHubDiffer, tree reconcile.TreeLister, writer *model.Client, dir string, conflicts []string, from, to string) (*propose.Regenerated, error) {
 	var full, sub *plan.Plan
 	var left []propose.LeftPage
 	if from != "" {
@@ -592,7 +596,7 @@ func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHu
 	if err := propose.CheckCoverage(sub, left, conflicts); err != nil {
 		return nil, err
 	}
-	rep, err := write.Run(ctx, sub, r.writeDeps(differ, writerKey, dir))
+	rep, err := write.Run(ctx, sub, r.writeDeps(differ, writer, dir))
 	if err != nil {
 		return nil, err
 	}
@@ -618,8 +622,33 @@ func capPages(p *plan.Plan, maxPages int) []propose.LeftPage {
 	return over
 }
 
-func (r *run) model(m v1alpha1.Model, key string) *model.Client {
-	return &model.Client{BaseURL: m.BaseURL, Model: m.Name, APIKey: key, HTTP: r.ModelHTTP, Redact: r.secrets.Redact}
+// model is the client of one identity's model, with its API key read or, for a
+// federation block, its first access token exchanged.
+func (r *run) model(ctx context.Context, m v1alpha1.Model) (*model.Client, error) {
+	c := &model.Client{BaseURL: m.BaseURL, Model: m.Name, HTTP: r.ModelHTTP, Redact: r.secrets.Redact}
+	f := m.Federation
+	if f == nil {
+		var err error
+		c.APIKey, err = modelKey(ctx, r.Secrets, r.job.Source.Namespace, m.APIKeySecretRef, r.secrets)
+		return c, err
+	}
+	// The CRD rejects both, but one from an older release does not.
+	if m.APIKeySecretRef != nil {
+		return nil, fmt.Errorf("model %s sets both apiKeySecretRef and federation", m.Name)
+	}
+	if !anthropicURL(m.BaseURL) {
+		return nil, fmt.Errorf("model %s sets federation, so its baseURL must be on https://api.anthropic.com", m.Name)
+	}
+	if r.Federation == nil {
+		return nil, fmt.Errorf("model %s sets federation, which needs %s and %s: enable workloadIdentity in the chart",
+			m.Name, EnvPodNamespace, EnvServiceAccount)
+	}
+	c.Token = func(ctx context.Context) (string, error) {
+		return r.Federation.Token(ctx, *f, r.secrets.Add)
+	}
+	// Exchange now, so a wrong rule fails before the work that needs the model.
+	_, err := c.Token(ctx)
+	return c, err
 }
 
 // prStages are the steps after propose for a version 1 plan.
@@ -687,7 +716,7 @@ func (g *githubPRStages) Gate(ctx context.Context, rv *gate.Review) (*gate.Repor
 func (g *githubPRStages) Review(ctx context.Context) (*gate.Review, error) {
 	return stage(ctx, g.run, StageReview, func(ctx context.Context) (*gate.Review, error) {
 		m := g.job.KnowledgeBase.Spec.Reviewer.Model
-		key, err := modelKey(ctx, g.Secrets, g.job.Source.Namespace, m.APIKeySecretRef, g.secrets)
+		reviewer, err := g.model(ctx, m)
 		if err != nil {
 			return nil, err
 		}
@@ -695,7 +724,7 @@ func (g *githubPRStages) Review(ctx context.Context) (*gate.Review, error) {
 		res, err := review.Run(ctx, review.Deps{
 			Reader:           gate.GitHubReader{Clients: g.kbRead},
 			Source:           plan.GitHubDiffer{Clients: g.srcRead},
-			Model:            g.model(m, key),
+			Model:            reviewer,
 			ModelName:        m.Name,
 			MaxTokensPerPage: maxTokensPerPage,
 			Logger:           g.logger,
