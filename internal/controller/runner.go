@@ -646,6 +646,9 @@ func (r *run) model(ctx context.Context, m v1alpha1.Model) (*model.Client, error
 	c.Token = func(ctx context.Context) (string, error) {
 		return r.Federation.Token(ctx, *f, r.secrets.Add)
 	}
+	// A refused token is not served again, so a corrected rule takes effect
+	// with the next run.
+	c.Refused = func(token string) { r.Federation.Drop(*f, token) }
 	// Exchange now, so a wrong rule fails before the work that needs the model.
 	_, err := c.Token(ctx)
 	return c, err

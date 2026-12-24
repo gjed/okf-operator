@@ -218,6 +218,25 @@ func TestRunnerFederationCredentialFailures(t *testing.T) {
 	}
 }
 
+// A token the model endpoint refuses is not used again: the next run
+// exchanges a new one.
+func TestRunnerDropsARefusedToken(t *testing.T) {
+	for status, want := range map[int]int{http.StatusUnauthorized: 2, http.StatusForbidden: 2, http.StatusBadRequest: 1} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			m := newModel(t, pageReply)
+			fake, _, _, r, _, _ := newRunFixture(t, m, 0)
+			fake.SetFile("acme/kb", "kb-state", "cursors/acme/api", runBase+"\n")
+			a := useAnthropic(t, r, func(*http.Request) (int, string) { return status, `{"error":"no"}` })
+			setModels(t, r, func(writer, _ *v1alpha1.Model) { federate(writer, "fdrl_writer") })
+			runSource(t, r)
+			runSource(t, r)
+			if len(a.auths) != 2 || len(a.exchanged) != want {
+				t.Errorf("%d model calls and %d exchanges, want 2 and %d", len(a.auths), len(a.exchanged), want)
+			}
+		})
+	}
+}
+
 // The ServiceAccount token and the access token never reach logs, events,
 // status or spans, when the exchange or the model endpoint echoes the request,
 // also in a run that uses the cached token.
@@ -226,7 +245,7 @@ func TestFederationTokensNeverLeak(t *testing.T) {
 	fake, _, _, r, logs, runLogs := newRunFixture(t, m, 0)
 	fake.SetFile("acme/kb", "kb-state", "cursors/acme/api", runBase+"\n")
 	a := useAnthropic(t, r, func(req *http.Request) (int, string) {
-		return http.StatusUnauthorized, `{"error":"bad token ` + req.Header.Get("Authorization") + `"}`
+		return http.StatusBadRequest, `{"error":"bad token ` + req.Header.Get("Authorization") + `"}`
 	})
 	setModels(t, r, func(writer, _ *v1alpha1.Model) { federate(writer, "fdrl_writer") })
 	spans.Reset()
