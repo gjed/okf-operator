@@ -152,6 +152,16 @@ func batchWait(s *v1alpha1.Source, now time.Time) time.Duration {
 	return s.Status.LastReconcileAttemptTime.Add(batchInterval).Sub(now)
 }
 
+// restartStaleProgress empties recorded progress that belongs to another
+// source or knowledge repo: the reconcile starts again at HEAD and the first
+// page, still spaced from the last batch.
+func restartStaleProgress(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) {
+	pr := s.Status.ReconcileProgress
+	if pr != nil && (!strings.EqualFold(pr.Repository, s.Spec.Repository) || !strings.EqualFold(pr.KnowledgeRepository, kb.Spec.Repository)) {
+		s.Status.ReconcileProgress = &v1alpha1.ReconcileProgress{}
+	}
+}
+
 // mode picks reconcile while one runs in batches, else when one is due, else
 // plan. A plan run that asks for a reconcile makes it due whatever the
 // schedule says. A failed reconcile is followed by a plan run and retried at
@@ -230,6 +240,8 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		// Not next: a due retry cannot run without the KnowledgeBase.
 		return ctrl.Result{RequeueAfter: requeueInterval(src)}, r.finish(ctx, src, v1alpha1.ModePlan, now, Outcome{}, runErr)
 	}
+
+	restartStaleProgress(src, kb)
 
 	// A webhook or a restart must not start the next batch early.
 	if batchWait(src, now) > 0 {

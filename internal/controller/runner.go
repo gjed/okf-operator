@@ -465,7 +465,10 @@ func (r *run) examined(ctx context.Context, differ plan.GitHubDiffer, p *plan.Pl
 	if left := p.Reconcile.PagesLeft; left > 0 {
 		last := p.Pages[len(p.Pages)-1].Path
 		r.out.Examined.Through = last
-		r.out.Progress = &v1alpha1.ReconcileProgress{Commit: p.To, After: last, PagesLeft: int32(min(left, math.MaxInt32))}
+		r.out.Progress = &v1alpha1.ReconcileProgress{
+			Repository: r.job.Source.Spec.Repository, KnowledgeRepository: r.job.KnowledgeBase.Spec.Repository,
+			Commit: p.To, After: last, PagesLeft: int32(min(left, math.MaxInt32)),
+		}
 		r.out.AtHead = false
 		return
 	}

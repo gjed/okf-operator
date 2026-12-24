@@ -149,6 +149,10 @@ type DroppedPage struct {
 
 // ReconcileProgress is where a reconcile that runs in batches stands.
 type ReconcileProgress struct {
+	// Repository and KnowledgeRepository are the source and knowledge repos
+	// the batches run for. A reconcile whose repos changed starts again.
+	Repository          string `json:"repository"`
+	KnowledgeRepository string `json:"knowledgeRepository"`
 	// Commit is the source commit every batch reconciles at.
 	Commit string `json:"commit"`
 	// After is the last page path the batches handled.
