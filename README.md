@@ -137,10 +137,10 @@ okf-operator plan --source cli/cli --knowledge-repo acme/kb --knowledge-dir ./kb
 | `--model-base-url url`               | Model API base URL (default `$OKF_MODEL_BASE_URL`)                             |
 | `--model name`                       | Model name (default `$OKF_MODEL`)                                              |
 | `--max-pages n`                      | Most update and create pages per run (default 10)                              |
-| `--max-tokens-per-page n`            | Most tokens per page, all attempts together (default 16000)                    |
+| `--max-tokens-per-page n`            | Token budget of a page; a larger one is dropped (default 16000)                |
 | `--app-id`, `--app-private-key-file` | GitHub App credentials, see [GitHub access](docs/github-app.md)                |
 
-The model API key comes from `OKF_MODEL_API_KEY` only. A run over budget exits 1 before any model call. See [Writing pages](docs/write.md) for the profile, templates, provenance and the report.
+The model API key comes from `OKF_MODEL_API_KEY` only. A run over `--max-pages` exits 1 before any model call. A page over `--max-tokens-per-page` is dropped with `over_budget` and the run still exits 0. See [Writing pages](docs/write.md) for the profile, templates, provenance and the report.
 
 ### propose
 
