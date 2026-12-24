@@ -59,15 +59,13 @@ func section(p *plan.Plan, rep *write.Report, numbers []int, total, listed int) 
 func reconcileSection(p *plan.Plan, rep *write.Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s%s..%s -->\n### reconcile %s at `%s`\n\n", markerPrefix, p.From, p.To, p.Source, short(p.To))
-	switch p.Reconcile.Cursor {
-	case plan.CursorMissing:
-		fmt.Fprintf(&b, "Cursor: none, anchored at `%s`.\n", short(p.To))
-	case plan.CursorDiverged:
-		fmt.Fprintf(&b, "Cursor: `%s` diverged from the source history, re-anchored at `%s`.\n", short(p.From), short(p.To))
-	case plan.CursorHead:
-		fmt.Fprintf(&b, "Cursor: already at `%s`.\n", short(p.To))
+	switch left := p.Reconcile.PagesLeft; {
+	case left > 0 && p.Initial:
+		fmt.Fprintf(&b, "Cursor: none. %d pages are left for later batches, the last of which anchors it at `%s`.\n", left, short(p.To))
+	case left > 0:
+		fmt.Fprintf(&b, "Cursor: stays at `%s`. %d pages are left for later batches.\n", short(p.From), left)
 	default:
-		fmt.Fprintf(&b, "Cursor: moved from `%s` to `%s`.\n", short(p.From), short(p.To))
+		cursorLine(&b, p)
 	}
 	var pages, restamped []write.PageResult
 	for _, pg := range rep.Pages {
@@ -109,6 +107,20 @@ func reconcileSection(p *plan.Plan, rep *write.Report) string {
 		}
 	}
 	return b.String()
+}
+
+// cursorLine says where a complete reconcile left the cursor.
+func cursorLine(b *strings.Builder, p *plan.Plan) {
+	switch p.Reconcile.Cursor {
+	case plan.CursorMissing:
+		fmt.Fprintf(b, "Cursor: none, anchored at `%s`.\n", short(p.To))
+	case plan.CursorDiverged:
+		fmt.Fprintf(b, "Cursor: `%s` diverged from the source history, re-anchored at `%s`.\n", short(p.From), short(p.To))
+	case plan.CursorHead:
+		fmt.Fprintf(b, "Cursor: already at `%s`.\n", short(p.To))
+	default:
+		fmt.Fprintf(b, "Cursor: moved from `%s` to `%s`.\n", short(p.From), short(p.To))
+	}
 }
 
 // appendSection adds sec to an existing body. When the result is longer than

@@ -1,6 +1,7 @@
 package propose
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -221,5 +222,67 @@ func TestRunRestampedOnVersion1Plan(t *testing.T) {
 	}
 	if len(f.fake.Writes()) != 0 {
 		t.Errorf("writes = %v", f.fake.Writes())
+	}
+}
+
+// A plan with pages left never moves the cursor, with and without a changed
+// page, and its section says so and counts them.
+func TestRunPartialReconcileKeepsCursor(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cursor, line string
+	}{
+		"ancestor": {plan.CursorAncestor, "Cursor: stays at `1111111`. 3 pages are left for later batches."},
+		"diverged": {plan.CursorDiverged, "Cursor: stays at `1111111`. 3 pages are left for later batches."},
+		"missing":  {plan.CursorMissing, "Cursor: none. 3 pages are left for later batches, the last of which anchors it at `2222222`."},
+	} {
+		for _, changed := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s changed=%v", name, changed), func(t *testing.T) {
+				missing := tc.cursor == plan.CursorMissing
+				f, want := build(t, !missing), testFrom+"\n"
+				if missing {
+					f.plan.Initial, f.plan.From, f.rep.From, want = true, "", "", ""
+				}
+				if !changed {
+					f.checkout(t, baseFiles)
+					f.rep.Pages[0].Result = write.ResultUnchanged
+				}
+				f.asReconcile(tc.cursor)
+				f.plan.Reconcile.PagesLeft = 3
+				res, err := Run(t.Context(), f.plan, f.rep, f.deps(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res.CursorAdvanced || f.cursor() != want {
+					t.Fatalf("result = %+v, cursor = %q", res, f.cursor())
+				}
+				pulls := f.fake.PullRequests(testKB)
+				if !changed {
+					if len(pulls) != 0 {
+						t.Fatalf("pulls = %+v", pulls)
+					}
+					return
+				}
+				if body := pulls[0].Body; !strings.Contains(body, tc.line) || strings.Contains(body, "moved from") ||
+					!strings.Contains(body, "<!-- okf:range "+f.plan.From+".."+testTo+" -->") {
+					t.Errorf("body:\n%s", body)
+				}
+			})
+		}
+	}
+}
+
+// The last batch, with no page left, moves the cursor.
+func TestRunLastReconcileBatchMovesCursor(t *testing.T) {
+	f := newFixture(t)
+	f.asReconcile(plan.CursorAncestor)
+	res, err := Run(t.Context(), f.plan, f.rep, f.deps(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.CursorAdvanced || f.cursor() != testTo+"\n" {
+		t.Fatalf("result = %+v, cursor = %q", res, f.cursor())
+	}
+	if body := f.fake.PullRequests(testKB)[0].Body; !strings.Contains(body, "Cursor: moved from `1111111` to `2222222`.") {
+		t.Errorf("body:\n%s", body)
 	}
 }
