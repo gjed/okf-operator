@@ -146,7 +146,7 @@ A webhook SHALL only enqueue a `Source`. While a reconcile's progress is recorde
 
 #### Scenario: Recovery is next
 
-- **WHEN** a run ends with `Ready` reason `ReconcileRequired` and no reconcile was attempted since `Ready` turned `False`
+- **WHEN** a run ends with `Ready` reason `ReconcileRequired` and no reconcile was attempted since `Ready` turned `False`, the last one 5 minutes ago or more
 - **THEN** the requeue delay is one second
 
 #### Scenario: Missing KnowledgeBase during recovery
@@ -398,7 +398,7 @@ A run that moved no head and pushes nothing SHALL only gate the head again, with
 
 After a failed reconcile run, at any stage, the next run of that `Source` SHALL be a `plan` run, and the reconcile SHALL be retried after a backoff derived from status: the time the reconcile was overdue when the attempt finished, at least the requeue interval and at most 24h. A reconcile interval of `0s` SHALL disable these retries too.
 
-While `Ready` has reason `ReconcileRequired`, a reconcile SHALL run at once if none was attempted since `Ready` turned `False`, else after a backoff counted the same way from that time, whatever the reconcile interval, `0s` included. A webhook meanwhile SHALL run `plan`.
+While `Ready` has reason `ReconcileRequired`, a reconcile SHALL run at once, though not within 5 minutes of the last reconcile run, if none was attempted since `Ready` turned `False`, else after a backoff counted the same way from that time, whatever the reconcile interval, `0s` included. A webhook meanwhile SHALL run `plan`.
 
 #### Scenario: Plan follows a failed reconcile
 
@@ -432,7 +432,7 @@ While `Ready` has reason `ReconcileRequired`, a reconcile SHALL run at once if n
 
 ### Requirement: Spaced reconcile batches
 
-Batches of one reconcile SHALL start at least 5 minutes after the previous one finished. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. Progress of another source or knowledge repo SHALL NOT be continued. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
+Batches of one reconcile SHALL start at least 5 minutes after the previous one finished, and so SHALL a reconcile that a `plan` run asks for after the last reconcile run. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. Progress of another source or knowledge repo SHALL NOT be continued. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
 
 #### Scenario: Earlier failure
 
@@ -443,6 +443,11 @@ Batches of one reconcile SHALL start at least 5 minutes after the previous one f
 
 - **WHEN** the source repo or the knowledge repo of a `Source` changes after a partial batch
 - **THEN** the next batch starts at the source HEAD and the first page, when it is due
+
+#### Scenario: Reconcile asked for right after the last batch
+
+- **WHEN** the `plan` run one second after the last batch is over `maxPages`
+- **THEN** the first batch of the next reconcile starts 5 minutes after that last batch
 
 #### Scenario: Failed batch
 

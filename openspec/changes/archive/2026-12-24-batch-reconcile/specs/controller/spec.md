@@ -4,7 +4,7 @@
 
 ### Requirement: Spaced reconcile batches
 
-Batches of one reconcile SHALL start at least 5 minutes after the previous one finished. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. Progress of another source or knowledge repo SHALL NOT be continued. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
+Batches of one reconcile SHALL start at least 5 minutes after the previous one finished, and so SHALL a reconcile that a `plan` run asks for after the last reconcile run. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. Progress of another source or knowledge repo SHALL NOT be continued. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
 
 #### Scenario: Earlier failure
 
@@ -15,6 +15,11 @@ Batches of one reconcile SHALL start at least 5 minutes after the previous one f
 
 - **WHEN** the source repo or the knowledge repo of a `Source` changes after a partial batch
 - **THEN** the next batch starts at the source HEAD and the first page, when it is due
+
+#### Scenario: Reconcile asked for right after the last batch
+
+- **WHEN** the `plan` run one second after the last batch is over `maxPages`
+- **THEN** the first batch of the next reconcile starts 5 minutes after that last batch
 
 #### Scenario: Failed batch
 
