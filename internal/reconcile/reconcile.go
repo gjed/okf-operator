@@ -27,6 +27,16 @@ var (
 	ErrRollback     = errors.New("reconcile never moves the cursor or a page back to an older commit: pass a later --to")
 )
 
+// Reasons a page of Deps.Only is not planned.
+const (
+	// SkipCurrent is a page that is current at to.
+	SkipCurrent = "current"
+	// SkipUnrouted is a page with no routed path at to.
+	SkipUnrouted = "no_routed_path"
+	// SkipAhead is a page whose source_sha is ahead of to.
+	SkipAhead = "ahead"
+)
+
 // TreeLister lists a source repo's files.
 type TreeLister interface {
 	// Paths returns every blob path of repo at ref. It returns ErrTruncated
@@ -47,6 +57,14 @@ type Deps struct {
 	MaxPages int
 	// After leaves out the pages up to and including this path.
 	After string
+	// Only, when set, restricts the plan to the route targets of the source
+	// among these pages: no other page is read or compared, a page whose
+	// source_sha is ahead of to is skipped instead of failing the plan, and
+	// the plan is not counted in telemetry.
+	Only []string
+	// Skipped, when set, is told each route target in Only that is not
+	// planned, with one of the Skip reasons.
+	Skipped func(page, reason string)
 }
 
 // reserved are OKF filenames that are never concept pages.
@@ -140,11 +158,20 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	skip := func(path, reason string) {
+		if d.Only != nil && d.Skipped != nil {
+			d.Skipped(path, reason)
+		}
+	}
 	counted := 0
 	for _, path := range slices.Sorted(maps.Keys(pages)) {
 		pg := pages[path]
 		m := routed[path]
 		if len(m.SourcePaths) == 0 {
+			if d.Only != nil {
+				skip(path, SkipUnrouted)
+				continue
+			}
 			// Candidates are listed by the first batch only.
 			if d.After != "" {
 				continue
@@ -163,10 +190,15 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 			continue
 		}
 		entry, err := selectPage(path, pg, m, src, p.To, compare)
+		if d.Only != nil && errors.Is(err, ErrRollback) {
+			skip(path, SkipAhead)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		if entry == nil {
+			skip(path, SkipCurrent)
 			continue
 		}
 		// A missing page costs no model call, as in write.
@@ -182,7 +214,9 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 		p.Reconcile.Pages = append(p.Reconcile.Pages, entry.rp)
 		d.Logger.InfoContext(ctx, "page planned", "source", src.Repo, "page", path, "reason", entry.rp.Reason, "evidence", entry.rp.Evidence)
 	}
-	record(ctx, p)
+	if d.Only == nil {
+		record(ctx, p)
+	}
 	return p, nil
 }
 
@@ -306,7 +340,7 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 }
 
 // readPages reads every route target of src and every bundle page whose
-// provenance names src. A malformed route target fails; other malformed
+// provenance names src, or with d.Only just the route targets in it. A malformed route target fails; other malformed
 // pages are skipped.
 func readPages(d Deps, src *routing.Source) (map[string]page, error) {
 	root, err := os.OpenRoot(d.KnowledgeDir)
@@ -317,7 +351,9 @@ func readPages(d Deps, src *routing.Source) (map[string]page, error) {
 
 	pages := map[string]page{}
 	for _, r := range src.Routes {
-		pages[r.Page] = page{}
+		if d.Only == nil || slices.Contains(d.Only, r.Page) {
+			pages[r.Page] = page{}
+		}
 	}
 	for path, pg := range pages {
 		b, err := root.ReadFile(path)
@@ -337,6 +373,9 @@ func readPages(d Deps, src *routing.Source) (map[string]page, error) {
 			pg.hasProv, pg.prov = true, f
 		}
 		pages[path] = pg
+	}
+	if d.Only != nil {
+		return pages, nil
 	}
 
 	err = fs.WalkDir(root.FS(), src.Bundle, func(path string, e fs.DirEntry, err error) error {
