@@ -8,7 +8,7 @@ Defines how `okf-operator` calls a language model: one OpenAI-compatible chat co
 
 ### Requirement: OpenAI-compatible endpoint
 
-The model client SHALL call `POST <base-url>/chat/completions` with the configured model name, a system and a user message and `max_tokens`. It SHALL NOT send `temperature`. The base URL SHALL come from `--model-base-url` or `OKF_MODEL_BASE_URL` and the model name from `--model` or `OKF_MODEL`; both are required for `write`. The API key SHALL come only from `OKF_MODEL_API_KEY`; when set it is sent as `Authorization: Bearer`, when unset no `Authorization` header is sent.
+The model client SHALL call `POST <base-url>/chat/completions` with the configured model name, a system and a user message and `max_tokens`. It SHALL NOT send `temperature`. In the CLI the base URL SHALL come from `--model-base-url` or `OKF_MODEL_BASE_URL` and the model name from `--model` or `OKF_MODEL`; both are required for `write`. In the CLI the API key SHALL come only from `OKF_MODEL_API_KEY`. The controller takes them from the `KnowledgeBase`. An API key, or in the controller a federated access token, is sent as `Authorization: Bearer`; with neither, no `Authorization` header is sent. A federated access token SHALL be asked for before every request.
 
 #### Scenario: Local endpoint without a key
 
@@ -25,6 +25,11 @@ The model client SHALL call `POST <base-url>/chat/completions` with the configur
 - **WHEN** `write` runs without a model base URL
 - **THEN** it exits 2 and the error names `--model-base-url` and `OKF_MODEL_BASE_URL`
 
+#### Scenario: Token refreshed during a run
+
+- **WHEN** the access token of a federated model is replaced between two requests of one run
+- **THEN** the second request carries the new token
+
 ### Requirement: Text in, text out
 
 The client SHALL return only the reply text, the finish reason and the token usage. It SHALL NOT execute tools or function calls, and SHALL NOT receive or send GitHub credentials.
@@ -36,7 +41,7 @@ The client SHALL return only the reply text, the finish reason and the token usa
 
 ### Requirement: Model API key never logged
 
-The model API keys (`OKF_MODEL_API_KEY` and `OKF_REVIEW_MODEL_API_KEY`) SHALL never appear in logs, span attributes, error messages, the write report or the review result, at any log level, including when the endpoint returns an error that echoes the request.
+The model API keys (`OKF_MODEL_API_KEY`, `OKF_REVIEW_MODEL_API_KEY` and those of a `KnowledgeBase`) and federated access tokens SHALL never appear in logs, span attributes, error messages, the write report or the review result, at any log level, including when the endpoint returns an error that echoes the request.
 
 #### Scenario: Endpoint error echoes the key
 
@@ -52,6 +57,11 @@ The model API keys (`OKF_MODEL_API_KEY` and `OKF_REVIEW_MODEL_API_KEY`) SHALL ne
 
 - **WHEN** the reviewer endpoint replies 200 with an unsupported sentence containing the reviewer key
 - **THEN** the review result shows the sentence with the key replaced by `[REDACTED]`
+
+#### Scenario: Endpoint error echoes an access token
+
+- **WHEN** the model endpoint replies 401 with a body containing the access token
+- **THEN** the error holds `[REDACTED]` in its place
 
 ### Requirement: Separate reviewer model
 

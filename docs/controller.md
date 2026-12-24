@@ -50,6 +50,7 @@ The Deployment runs one replica with the `Recreate` strategy, a non-root user, a
 | `serviceAccount.create`                                     | `true`                          | Create the ServiceAccount; with `false`, `serviceAccount.name` names an existing one |
 | `serviceAccount.name`                                       | release name                    |                                                                                      |
 | `serviceAccount.annotations`                                | `{}`                            |                                                                                      |
+| `workloadIdentity.enabled`                                  | `false`                         | Allow [workload identity](#workload-identity) instead of model API keys              |
 | `secrets`                                                   | `[]`                            | `{namespace, names}` entries; the controller may `get` exactly these Secrets         |
 | `otlpEndpoint`                                              | empty                           | Sets `OTEL_EXPORTER_OTLP_ENDPOINT`; empty exports nothing                            |
 | `env`                                                       | `[]`                            | Extra environment variables, for example `GITHUB_API_URL`                            |
@@ -122,6 +123,20 @@ spec:
   reconcileInterval: 168h   # default, weekly; 0s disables the schedule, not recovery
 ```
 
+A model on the Claude API may set `federation` instead of `apiKeySecretRef`, see [Workload identity](#workload-identity):
+
+```yaml
+model:
+  baseURL: https://api.anthropic.com/v1
+  name: claude-sonnet-5
+  federation:
+    ruleID: fdrl_EXAMPLE
+    organizationID: 00000000-0000-0000-0000-000000000000
+    serviceAccountID: svac_EXAMPLE           # optional
+    workspaceID: wrkspc_EXAMPLE              # only if the rule covers several
+    audience: https://api.anthropic.com      # default
+```
+
 `limits` bounds the model work of one run, see [Budget](write.md#budget). Both values are at least 1.
 
 - `maxPages`: the most `update` and `create` pages in one run. A reconcile over it runs [in batches](#batches). A `plan` run over it fails at `write` and starts such a reconcile, see [Recovery](#recovery). A [repair](state.md#repairing-a-bot-pr) of a conflicting bot PR regenerates at most this many pages and drops the rest.
@@ -176,6 +191,8 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 - A `plan` run sees only its range, so it adds and updates entries and removes none. A later `plan` run that updates a listed page does not make it current: the dropped files stay out of its `routed_paths` until a reconcile sends them. Two dropped changes are never sent after such an update, although a reconcile still removes the entry: any change to a page without `routed_paths`, and the removal of a source file. To refresh such a page, remove its `source_sha`, see [Provenance](write.md#provenance).
 - A conflicting page of a bot PR that the [repair](state.md#repairing-a-bot-pr) drops, or leaves out as `over_page_limit`, keeps the default branch's version and is added to the list once the repair is pushed. In a reconcile run, the reconcile's own result for the page replaces it.
 
+Model credentials fail at `credentials` for the writer and at `review` for the reviewer.
+
 Failure stages: `knowledgebase`, `credentials`, `declined`, `checkout`, `routing`, `repair`, `plan`, `reconcile`, `write`, `propose`, `gate`, `review`, `approve`, `dismiss`.
 
 ## Webhooks
@@ -192,14 +209,14 @@ The bot logins come from `GET /app` and are learned on each knowledge base's fir
 
 ## A run
 
-1. Read the writer App Secret and the writer model key.
+1. Read the writer App Secret and the writer model key, or exchange the writer's [workload identity](#workload-identity) token, so that a wrong rule fails before any repository work.
 1. Record declined bot PRs, see [Operator state](state.md#declined-ranges).
 1. Find the open bot PR and read its `mergeable_state`. A PR that is `behind` is updated with update-branch and a `dirty` one has its conflicting pages regenerated, see [Repairing a bot PR](state.md#repairing-a-bot-pr). Approvals of the review App on any other commit of the PR are dismissed. The checkout commit is the PR's head after the repair, else the default branch head.
 1. Download that commit with `GET /repos/{owner}/{repo}/tarball/{sha}` into a temporary directory, removed after the run. The image has no git.
 1. Read `.kb/routing.yaml` from the default branch head, as the README asks CLI users to pass with `--routing`: the bot branch's copy is as old as its PR.
 1. `plan`, or `reconcile` while one runs [in batches](#batches), or when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too.
 1. `write` against the checkout, then `propose` with the checkout commit as the knowledge base.
-1. Only for a `plan` run whose `propose` opened or updated the PR: `gate` without the review. If it passes, read the review App Secret and the reviewer model key, run `review`, `gate` with the review result, and `approve` with the review App.
+1. Only for a `plan` run whose `propose` opened or updated the PR: `gate` without the review. If it passes, read the review App Secret and the reviewer model key (or exchange the reviewer's token), run `review`, `gate` with the review result, and `approve` with the review App.
 1. A run whose `propose` pushed nothing, while the bot PR head is still the one the controller last pushed, runs `gate` without the review on that head again, with the plan remembered from that push. It does not review or approve, unless this run's repair moved the head: then, unless it regenerated pages from their provenance, it runs the full step above on the repaired head, with the plan of the whole range, so the approval the repair dismissed is given again.
 
 The deterministic gate runs first, so a PR that can never auto-merge costs no reviewer tokens. A reconcile PR always goes to a human, and a run whose `propose` pushed nothing only gates again, apart from the repaired head above. `review` reads GitHub as the writer App: the review App is installed on the knowledge repo only and is used to approve and dismiss.
@@ -248,6 +265,44 @@ The plan behind the head is kept in memory: after a restart, a head is gated aga
 
 Publishing the gate result as a required check run was rejected: it needs **Checks** write on the writer App and a check that branch protection must require, next to the approval the review App already posts.
 
+## Workload identity
+
+With [Workload Identity Federation](https://platform.claude.com/docs/en/manage-claude/wif-providers/kubernetes) there is no model API key to store: for a model with a `federation` block the controller asks the Kubernetes API for a token of its own ServiceAccount, exchanges it at `https://api.anthropic.com/v1/oauth/token` for a short-lived access token and calls the model with that. A new ServiceAccount token is requested for every exchange. The access token is cached and replaced shortly before it expires, also in the middle of a run.
+
+**Who can use the identity.** The IDs in a `federation` block are not secret. Once `workloadIdentity.enabled` is on, anyone who can create a `KnowledgeBase` in a watched namespace can use every federation rule that trusts the controller's ServiceAccount, and so spend on its workspace. A Secret reference is limited to its namespace; this is not. Restrict who may write `KnowledgeBase`s, or limit the controller with `--namespace`.
+
+### Claude Console
+
+On the [Workload identity](https://platform.claude.com/keys/workload-identity) page create:
+
+1. A federation issuer for the cluster. Its URL is what this prints:
+
+   ```bash
+   kubectl get --raw /.well-known/openid-configuration | jq -r .issuer
+   ```
+
+   If that URL is not reachable from the internet, choose the `inline` JWKS source and paste the `keys` array of:
+
+   ```bash
+   kubectl get --raw /openid/v1/jwks
+   ```
+
+   Anthropic does not refresh inline keys: when the cluster rotates its ServiceAccount signing key, update the issuer by hand, or every exchange fails.
+
+1. A service account, and make it a member of the workspace.
+1. A federation rule with `subject_prefix` set to the full `system:serviceaccount:<namespace>:<name>` of the controller's ServiceAccount, with no trailing `*`, `audience` set to `https://api.anthropic.com` (or what the block's `audience` says) and `oauth_scope` `workspace:inference`. With the chart's defaults and a release named `okf-operator` in the namespace `okf-operator`, the subject is `system:serviceaccount:okf-operator:okf-operator`.
+
+The ServiceAccount token lives one hour, the issuer's default maximum.
+
+### Switching from a key
+
+1. Apply the CRDs of this release, see [Install](#install). An older CRD drops the `federation` block.
+1. Set `workloadIdentity.enabled: true` and upgrade the release. It adds a Role for `create` on `serviceaccounts/token`, limited to the controller's own ServiceAccount, and the `OKF_POD_NAMESPACE` and `OKF_SERVICE_ACCOUNT` environment variables. Without the chart, add all of them yourself.
+1. In the `KnowledgeBase`, set `baseURL` to `https://api.anthropic.com/v1`, add `federation` and remove `apiKeySecretRef`, for the writer, the reviewer or both. A model with both is rejected.
+1. After a successful run that called the model, remove the key Secret from the `secrets` value, delete it and revoke the key.
+
+A refused exchange is always `401 Authentication failed`; the reason is in the [authentication history](https://platform.claude.com/keys/workload-identity?tab=history). The CLI takes API keys only. With the [NetworkPolicy](#networkpolicy), the exchange needs the same HTTPS egress as the model endpoint.
+
 ## Telemetry
 
 | Metric                            | Type      | Unit | Attributes                                      |
@@ -267,7 +322,7 @@ Drop reasons: `signature`, `too_large`, `malformed`, `knowledge_repo`, `bot`, `i
 
 `merge_to_pr` is the time from the earliest source PR merge the webhook saw for a `Source` to the run that opened or updated its knowledge PR and left the cursor at the source HEAD. A batch that leaves pages, or a last batch behind the HEAD, records neither metric. `cursor.staleness` is the time since a run last left the cursor at the source HEAD. Both are kept in memory and start over after a restart, and both are dropped when the `Source` is deleted, so a deleted `Source` stops reporting staleness. `cursor.staleness` carries the source repo only: two `Source`s on the same repo share one series.
 
-Each run is one `controller run` trace with the source, knowledge repo, mode, outcome, PR and, on failure, the stage. Each stage is a child span named after it, carrying the same attributes as the matching CLI command. Keys, JWTs, installation tokens, webhook secrets and model keys are redacted from logs, events, status and spans.
+Each run is one `controller run` trace with the source, knowledge repo, mode, outcome, PR and, on failure, the stage. Each stage is a child span named after it, carrying the same attributes as the matching CLI command. Keys, JWTs, installation tokens, webhook secrets, model keys and federation tokens are redacted from logs, events, status and spans.
 
 ## Limitations
 

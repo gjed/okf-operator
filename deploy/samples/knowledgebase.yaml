@@ -18,6 +18,16 @@ spec:
       name: qwen3:8b
       apiKeySecretRef:
         name: knowledge-writer-model
+      # For the Claude API, workload identity federation replaces the key, see
+      # docs/controller.md. It needs the chart value workloadIdentity.enabled
+      # and, instead of the two settings above:
+      #   baseURL: https://api.anthropic.com/v1
+      #   name: claude-sonnet-5
+      #   federation:
+      #     ruleID: REPLACE_WITH_FEDERATION_RULE_ID
+      #     organizationID: REPLACE_WITH_ORGANIZATION_ID
+      #     serviceAccountID: REPLACE_WITH_SERVICE_ACCOUNT_ID  # optional
+      #     workspaceID: REPLACE_WITH_WORKSPACE_ID  # if the rule covers several
   reviewer:
     appSecretRef:
       name: knowledge-review-app
