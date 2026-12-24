@@ -301,7 +301,7 @@ The ServiceAccount token lives one hour, the issuer's default maximum.
 1. In the `KnowledgeBase`, set `baseURL` to `https://api.anthropic.com/v1`, add `federation` and remove `apiKeySecretRef`, for the writer, the reviewer or both. A model with both is rejected.
 1. After a successful run that called the model, remove the key Secret from the `secrets` value, delete it and revoke the key.
 
-A refused exchange is always `401 Authentication failed`; the reason is in the [authentication history](https://platform.claude.com/keys/workload-identity?tab=history). The CLI takes API keys only. With the [NetworkPolicy](#networkpolicy), the exchange needs the same HTTPS egress as the model endpoint.
+A malformed `ruleID` or `workspaceID` is refused with `400`, and the error names the problem. Every other refusal is `401 Authentication failed`; the reason is in the [authentication history](https://platform.claude.com/keys/workload-identity?tab=history), and a `401` with no entry there usually means an unknown `ruleID`. The CLI takes API keys only. With the [NetworkPolicy](#networkpolicy), the exchange needs the same HTTPS egress as the model endpoint.
 
 ## Telemetry
 
