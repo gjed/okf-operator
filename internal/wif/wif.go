@@ -29,8 +29,11 @@ const (
 	// refreshMargin is how long before expiry a token is replaced, as the
 	// Anthropic SDKs do.
 	refreshMargin = 2 * time.Minute
-	maxReplyBody  = 64 << 10
-	maxErrorBody  = 512
+	// expiryMargin is how long before expiry a token is no longer served when
+	// its replacement could not be exchanged.
+	expiryMargin = 30 * time.Second
+	maxReplyBody = 64 << 10
+	maxErrorBody = 512
 )
 
 // Cache exchanges ServiceAccount tokens for access tokens, one cached token per
@@ -55,15 +58,16 @@ type entry struct {
 	lock    chan struct{}
 	token   string
 	refresh time.Time
+	expiry  time.Time
 }
 
 // Token returns an access token for f, exchanging when there is none or it is
-// about to expire. secret is called with the ServiceAccount token and the
-// access token before either is used, so the caller can redact them.
+// about to expire. When that exchange fails, the cached token is returned while
+// it has more than expiryMargin left. secret is called with the ServiceAccount
+// token and the access token before either is used, so the caller can redact
+// them.
 func (c *Cache) Token(ctx context.Context, f v1alpha1.Federation, secret func(string)) (string, error) {
-	if f.Audience == "" {
-		f.Audience = v1alpha1.DefaultAudience
-	}
+	f = withDefaults(f)
 	e := c.entry(f)
 	select {
 	case e.lock <- struct{}{}:
@@ -79,13 +83,29 @@ func (c *Cache) Token(ctx context.Context, f v1alpha1.Federation, secret func(st
 	}
 	token, lifetime, err := c.exchange(ctx, f, secret)
 	if err != nil {
-		return "", err
+		last := e.expiry.Add(-expiryMargin)
+		if e.token == "" || ctx.Err() != nil || !c.now().Before(last) {
+			return "", err
+		}
+		// No other exchange until then: a failed one is not retried.
+		e.refresh = last
+		secret(e.token)
+		return e.token, nil
 	}
 	secret(token)
 	// A lifetime under twice the margin is used for half of it, so a short
 	// one does not cause an exchange for every request.
-	e.token, e.refresh = token, now.Add(lifetime-min(refreshMargin, lifetime/2))
+	e.token, e.refresh, e.expiry = token, now.Add(lifetime-min(refreshMargin, lifetime/2)), now.Add(lifetime)
 	return token, nil
+}
+
+// withDefaults applies what an object stored without them lacks. An empty
+// audience would get a token of the API server itself.
+func withDefaults(f v1alpha1.Federation) v1alpha1.Federation {
+	if f.Audience == "" {
+		f.Audience = v1alpha1.DefaultAudience
+	}
+	return f
 }
 
 func (c *Cache) entry(f v1alpha1.Federation) *entry {

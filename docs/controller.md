@@ -267,7 +267,7 @@ Publishing the gate result as a required check run was rejected: it needs **Chec
 
 ## Workload identity
 
-With [Workload Identity Federation](https://platform.claude.com/docs/en/manage-claude/wif-providers/kubernetes) there is no model API key to store: for a model with a `federation` block the controller asks the Kubernetes API for a token of its own ServiceAccount, exchanges it at `https://api.anthropic.com/v1/oauth/token` for a short-lived access token and calls the model with that. A new ServiceAccount token is requested for every exchange. The access token is cached and replaced shortly before it expires, also in the middle of a run.
+With [Workload Identity Federation](https://platform.claude.com/docs/en/manage-claude/wif-providers/kubernetes) there is no model API key to store: for a model with a `federation` block the controller asks the Kubernetes API for a token of its own ServiceAccount, exchanges it at `https://api.anthropic.com/v1/oauth/token` for a short-lived access token and calls the model with that. A new ServiceAccount token is requested for every exchange. The access token is cached and replaced shortly before it expires, also in the middle of a run; if that exchange fails, the cached one is used until 30 seconds before it expires.
 
 **Who can use the identity.** The IDs in a `federation` block are not secret. Once `workloadIdentity.enabled` is on, anyone who can create a `KnowledgeBase` in a watched namespace can use every federation rule that trusts the controller's ServiceAccount, and so spend on its workspace. A Secret reference is limited to its namespace; this is not. Restrict who may write `KnowledgeBase`s, or limit the controller with `--namespace`.
 
