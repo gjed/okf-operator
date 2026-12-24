@@ -339,9 +339,11 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 	}
 	if r.Recorder != nil {
 		if failed {
-			r.Recorder.Eventf(src, nil, corev1.EventTypeWarning, "RunFailed", "Run", "%s run failed at %s%s", m, re.Error(), droppedSummary(out))
+			r.Recorder.Eventf(src, nil, corev1.EventTypeWarning, "RunFailed", "Run", "%s",
+				eventNote(fmt.Sprintf("%s run failed at %s%s", m, re.Error(), droppedSummary(out))))
 		} else {
-			r.Recorder.Eventf(src, nil, corev1.EventTypeNormal, "RunSucceeded", "Run", "%s run succeeded%s", m, summary(out))
+			r.Recorder.Eventf(src, nil, corev1.EventTypeNormal, "RunSucceeded", "Run", "%s",
+				eventNote(fmt.Sprintf("%s run succeeded%s", m, summary(out))))
 		}
 	}
 	if failed {
@@ -368,6 +370,15 @@ func summary(out Outcome) string {
 	}
 	b.WriteString(droppedSummary(out))
 	return b.String()
+}
+
+// eventNote cuts s to the 1 kB the API server accepts in an event note, at a
+// UTF-8 boundary: client-go does not retry a rejected event.
+func eventNote(s string) string {
+	if len(s) <= 1024 {
+		return s
+	}
+	return strings.ToValidUTF8(s[:1024], "")
 }
 
 // mergeDropped is the dropped pages of a Source after a run: old updated with
