@@ -143,7 +143,8 @@ const (
 type DroppedPage struct {
 	// Path is the page in the knowledge repo.
 	Path string `json:"path"`
-	// Reason is the drop reason of the write report.
+	// Reason is the drop reason of the write report, or over_page_limit for a
+	// page a bot PR repair left out.
 	Reason string `json:"reason"`
 }
 

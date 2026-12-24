@@ -165,7 +165,9 @@ spec:
                       description: Path is the page in the knowledge repo.
                       type: string
                     reason:
-                      description: Reason is the drop reason of the write report.
+                      description: |-
+                        Reason is the drop reason of the write report, or over_page_limit for a
+                        page a bot PR repair left out.
                       type: string
                   required:
                   - path

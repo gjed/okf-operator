@@ -170,22 +170,70 @@ func TestRunnerPlanOverMaxPagesIsContinuedByReconcile(t *testing.T) {
 	f.wantUpdated(pages...)
 }
 
-// A repair over maxPages does not ask for a reconcile, which would go through
-// the same repair first.
-func TestRunnerRepairOverMaxPagesDoesNotAskForAReconcile(t *testing.T) {
-	body := "Knowledge updates.\n\n<!-- okf:range " + runCursor + ".." + runBase + " -->\n### acme/api\n\nPages:\n\n- changed: `" + runPagePath + "`\n"
-	fake, _, r, _, _ := botPRFixture(t, body, "dirty")
-	fake.SetCompare("acme/api", runCursor, runBase, []byte(`{"status":"ahead","files":[
-		{"filename":"src/a.go","status":"modified","changes":2,"patch":"@@ -1 +1 @@\n-package old\n+package a\n"}]}`))
-	fake.SetFile("acme/kb", "main", runPagePath, humanPage)
-	// A second conflicting page, over maxPages 1 together with the first.
-	fake.SetFile("acme/kb", "main", ".kb/routing.yaml", runRouting+"      - page: product/other.md\n        paths: [\"src/**\"]\n")
-	fake.SetFile("acme/kb", "main", "product/other.md", humanPage)
-	setLimits(t, r, v1alpha1.Limits{MaxPages: 1})
-	st := runSource(t, r)
-	cond := apimeta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReady)
-	if cond == nil || cond.Reason != "RepairFailed" || !strings.Contains(st.LastError, "over --max-pages") {
-		t.Fatalf("status = %+v", st)
+// A repair over maxPages regenerates the first pages and drops the rest,
+// which the next reconcile picks up.
+func TestRunnerRepairOverMaxPagesDropsTheRest(t *testing.T) {
+	section := "<!-- okf:range " + runCursor + ".." + runBase + " -->\n### "
+	for name, heading := range map[string]string{"over the range": "acme/api", "from provenance": "reconcile acme/api"} {
+		t.Run(name, func(t *testing.T) {
+			body := "Knowledge updates.\n\n" + section + heading + "\n\nPages:\n\n- changed: `" + runPagePath + "`\n"
+			fake, m, r, _, _ := botPRFixture(t, body, "dirty", "clean")
+			// The range ends where the pages were generated: move them behind it.
+			end := fake.Ref("acme/api", "main")
+			body = strings.ReplaceAll(body, ".."+runBase, ".."+end)
+			fake.SetPullBody("acme/kb", 1, body)
+			fake.SetCompare("acme/api", runCursor, end, []byte(`{"status":"ahead","files":[
+				{"filename":"src/a.go","status":"modified","changes":2,"patch":"@@ -1 +1 @@\n-package old\n+package a\n"}]}`))
+			fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+			// A second conflicting page, over maxPages 1 together with the first.
+			fake.SetFile("acme/kb", "main", ".kb/routing.yaml", runRouting+"      - page: product/other.md\n        paths: [\"src/**\"]\n")
+			fake.SetFile("acme/kb", "main", "product/other.md", humanPage)
+			setLimits(t, r, v1alpha1.Limits{MaxPages: 1})
+
+			st := runSource(t, r)
+			want := []v1alpha1.DroppedPage{{Path: "product/other.md", Reason: "over_page_limit"}}
+			// Over the range, the repaired head is gated with the plan of the
+			// whole range, and the fake serves no PR for the gate.
+			gated := heading == "acme/api"
+			if strings.HasPrefix(st.LastError, "gate: ") != gated || !gated && st.LastError != "" || !slices.Equal(st.DroppedPages, want) {
+				t.Fatalf("status = %+v", st)
+			}
+			files := fake.Files("acme/kb", "okf/acme/api")
+			if !strings.Contains(files[runPagePath], "Package a.") || files["product/other.md"] != humanPage || m.calls != 1 {
+				t.Fatalf("model calls %d, files = %v", m.calls, files)
+			}
+			if body := fake.PullRequests("acme/kb")[0].Body; !strings.Contains(body, "- kept: `product/other.md` (over the page limit") {
+				t.Errorf("body = %q", body)
+			}
+
+			r.Now = func() time.Time { return time.Now().Add(8 * 24 * time.Hour) }
+			if st = runSource(t, r); st.LastError != "" || st.LastRunMode != v1alpha1.ModeReconcile || len(st.DroppedPages) != 0 {
+				t.Fatalf("reconcile run: status = %+v", st)
+			}
+		})
+	}
+}
+
+// A conflict between two batches is repaired and the reconcile finishes.
+func TestRunnerRepairsBetweenBatches(t *testing.T) {
+	f := newBatchFixture(t, 8*24*time.Hour, []string{"p1", "p2", "p3"})
+	if st := f.run(); st.LastError != "" || st.ReconcileProgress == nil {
+		t.Fatalf("first batch: status = %+v\n%s", st, f.runLogs.String())
+	}
+	n := f.fake.PullRequests("acme/kb")[0].Number
+	human := strings.Replace(runOldPage, "src/a.go", "p1/a.go", 1) + "\nEdited by a human.\n"
+	f.fake.SetFile("acme/kb", "main", "product/p1.md", human)
+	f.fake.SetMergeStates("acme/kb", n, "dirty", "clean")
+
+	if runs := f.finish(); runs != 1 {
+		t.Errorf("runs = %d, want 1", runs)
+	}
+	if c := cursorOf(f.fake); c != f.head+"\n" {
+		t.Errorf("cursor = %q, want %s", c, f.head)
+	}
+	f.wantUpdated("p1", "p2", "p3")
+	if body := f.fake.PullRequests("acme/kb")[0].Body; !strings.Contains(body, "regenerated from their provenance") {
+		t.Errorf("body = %q", body)
 	}
 }
 

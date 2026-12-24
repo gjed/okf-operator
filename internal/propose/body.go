@@ -164,6 +164,16 @@ func split(body string) (string, []string) {
 // section from a source range.
 var rangeRE = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(markerPrefix) + `([0-9a-f]*)\.\.([0-9a-f]+) -->\n### (reconcile )?`)
 
+// lastRangeEnd is the end commit of the last range marker in body, "" when
+// body has none.
+func lastRangeEnd(body string) string {
+	ms := rangeRE.FindAllStringSubmatch(body, -1)
+	if len(ms) == 0 {
+		return ""
+	}
+	return ms[len(ms)-1][2]
+}
+
 // PRRange returns the whole source range a bot PR body records: the start of
 // its first range marker and the end of its last. It fails when the body has
 // no range, when its oldest ranges were omitted (the true start is lost),

@@ -324,6 +324,7 @@ func (r *run) pipeline(ctx context.Context) error {
 
 	cur := cursor.Reader{Clients: kbRead, KnowledgeRepo: r.kbRepo}
 	differ := plan.GitHubDiffer{Clients: srcRead}
+	fromProvenance := false
 	if h.dirty {
 		repairDir := ""
 		var dropped []v1alpha1.DroppedPage
@@ -343,9 +344,15 @@ func (r *run) pipeline(ctx context.Context) error {
 					if err := r.Checkout.Checkout(ctx, kbRead, r.kbRepo, h.defHead, repairDir); err != nil {
 						return nil, err
 					}
-					rg, err := r.regenerate(ctx, rm, differ, writerKey, repairDir, conflicts, from, to)
+					tree := reconcile.GitHubTree{Clients: srcRead}
+					rg, err := r.regenerate(ctx, rm, differ, tree, writerKey, repairDir, conflicts, from, to)
 					if err == nil {
 						dropped = droppedPages(rg.Report)
+						for _, l := range rg.Left {
+							if l.Reason == propose.LeftOverLimit {
+								dropped = append(dropped, v1alpha1.DroppedPage{Path: l.Path, Reason: l.Reason})
+							}
+						}
 					}
 					return rg, err
 				},
@@ -367,8 +374,11 @@ func (r *run) pipeline(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
+		// No plan describes pages regenerated from their provenance, so
+		// that head goes to a human.
+		fromProvenance = rep.FromProvenance
 		p := rep.Plan
-		if p == nil {
+		if p == nil && !fromProvenance {
 			p = r.gated.get(key, h.pull.HeadSHA)
 		}
 		if p != nil {
@@ -450,8 +460,9 @@ func (r *run) pipeline(ctx context.Context) error {
 		}
 		return nil
 	}
-	// A reconcile PR always goes to a human.
-	if p.Version != plan.Version || res.PR == nil {
+	// A reconcile PR always goes to a human, and so does a PR this run
+	// repaired from provenance.
+	if p.Version != plan.Version || res.PR == nil || fromProvenance {
 		return nil
 	}
 	r.gated.put(key, res.Commit, p)
@@ -533,30 +544,74 @@ type fixedCursor string
 
 func (c fixedCursor) Read(context.Context, string) (string, bool, error) { return string(c), true, nil }
 
-// regenerate runs plan and write over the source range from..to for the
-// conflicting pages only, in the checkout of the default branch head in dir.
-// The routing map is the default branch's, so the plan covers the pages the
-// range routes today. It returns the plan of the whole range as well, which
-// is the plan behind the repaired head.
-func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHubDiffer, writerKey, dir string, conflicts []string, from, to string) (*propose.Regenerated, error) {
-	full, err := plan.Build(ctx, r.source, to, plan.Deps{
-		Routing: rm, Cursor: fixedCursor(from), Differ: differ, Pages: plan.DirPages(dir), Logger: r.logger,
-	})
-	if err != nil {
-		return nil, err
-	}
-	sub := *full
-	sub.Pages = nil
-	for _, pg := range full.Pages {
-		if slices.Contains(conflicts, pg.Path) {
-			sub.Pages = append(sub.Pages, pg)
+// regenerate runs write for the conflicting pages only, at most maxPages of
+// them, in the checkout of the default branch head in dir. The routing map is
+// the default branch's, so the plan covers the pages routed today. It plans
+// them over the source range from..to and returns the plan of the whole range,
+// which is the plan behind the repaired head. When from is empty, or the range
+// is incomplete or diverged, it reconciles the pages at to instead.
+func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHubDiffer, tree reconcile.TreeLister, writerKey, dir string, conflicts []string, from, to string) (*propose.Regenerated, error) {
+	var full, sub *plan.Plan
+	var left []propose.LeftPage
+	if from != "" {
+		p, err := plan.Build(ctx, r.source, to, plan.Deps{
+			Routing: rm, Cursor: fixedCursor(from), Differ: differ, Pages: plan.DirPages(dir), Logger: r.logger,
+		})
+		switch {
+		case errors.Is(err, plan.ErrIncomplete) || errors.Is(err, plan.ErrDiverged):
+			r.logger.InfoContext(ctx, "bot PR range cannot be planned: regenerating from provenance",
+				"from", from, "to", to, "reason", r.secrets.Redact(err.Error()))
+		case err != nil:
+			return nil, err
+		default:
+			full, sub = p, new(*p)
+			sub.Pages = nil
+			for _, pg := range p.Pages {
+				if slices.Contains(conflicts, pg.Path) {
+					sub.Pages = append(sub.Pages, pg)
+				}
+			}
 		}
 	}
-	rep, err := write.Run(ctx, &sub, r.writeDeps(differ, writerKey, dir))
+	maxPages, _ := limits(r.job.KnowledgeBase)
+	if full == nil {
+		var err error
+		sub, err = reconcile.Build(ctx, r.source, to, reconcile.Deps{
+			Routing: rm, Cursor: fixedCursor(to), Differ: differ, Tree: tree, KnowledgeDir: dir, Logger: r.logger,
+			Only: conflicts,
+			Skipped: func(page, reason string) {
+				left = append(left, propose.LeftPage{Path: page, Reason: reason})
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	left = append(left, capPages(sub, maxPages)...)
+	rep, err := write.Run(ctx, sub, r.writeDeps(differ, writerKey, dir))
 	if err != nil {
 		return nil, err
 	}
-	return &propose.Regenerated{Plan: &sub, Full: full, Report: rep, Dir: dir}, nil
+	return &propose.Regenerated{Plan: sub, Full: full, Left: left, Report: rep, Dir: dir}, nil
+}
+
+// capPages takes out of p, whose pages are in path order, the update and
+// create pages after the first maxPages and returns them. A missing page costs
+// no model call, as in write.
+func capPages(p *plan.Plan, maxPages int) []propose.LeftPage {
+	var over []propose.LeftPage
+	calls := 0
+	p.Pages = slices.DeleteFunc(p.Pages, func(pg plan.Page) bool {
+		if pg.State == plan.StateMissing {
+			return false
+		}
+		if calls++; calls <= maxPages {
+			return false
+		}
+		over = append(over, propose.LeftPage{Path: pg.Path, Reason: propose.LeftOverLimit})
+		return true
+	})
+	return over
 }
 
 func (r *run) model(m v1alpha1.Model, key string) *model.Client {

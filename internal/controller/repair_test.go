@@ -156,7 +156,7 @@ func TestRunnerRefusedRepairFailsTheRun(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), request("api")); err != nil {
 		t.Fatal(err)
 	}
-	if st := getSource(t, r, "api").Status; !strings.HasPrefix(st.LastError, "repair: ") || !strings.Contains(st.LastError, "omitted earlier ranges") {
+	if st := getSource(t, r, "api").Status; !strings.HasPrefix(st.LastError, "repair: ") || !strings.Contains(st.LastError, "no source range") {
 		t.Fatalf("status = %+v", st)
 	}
 	if m.calls != 0 || fake.Ref("acme/kb", "okf/acme/api") != botHead || cursorOf(fake) != head+"\n" {
@@ -486,5 +486,139 @@ func TestRunnerDismissesAndDoesNotReviewARepairedHeadThatFailsTheGate(t *testing
 	}
 	if len(f.posted()) != 0 || f.model.calls != 0 {
 		t.Errorf("reviews %+v, model calls %d: a failing gate must not review", f.posted(), f.model.calls)
+	}
+}
+
+// A conflicting PR whose range cannot be used is regenerated from provenance
+// and goes to a human.
+func TestRunnerRegeneratesFromProvenance(t *testing.T) {
+	page := "\n\nPages:\n\n- changed: `" + runPagePath + "`\n"
+	marker := func(from, to, heading string) string {
+		return "<!-- okf:range " + from + ".." + to + " -->\n### " + heading + page
+	}
+	many := make([]string, plan.MaxCompareFiles)
+	for i := range many {
+		many[i] = `{"filename":"f` + strconv.Itoa(i) + `","status":"modified"}`
+	}
+	cases := map[string]struct {
+		body  func(head string) string
+		setup func(fake *githubtest.Fake, head string)
+	}{
+		"reconcile section": {body: func(head string) string { return marker(runBase, head, "reconcile acme/api") }},
+		"omitted ranges": {body: func(head string) string {
+			return "<!-- okf:omitted --> 2 earlier ranges omitted, see the commit history.\n\n" + marker(runBase, head, "acme/api")
+		}},
+		"ranges that do not chain": {body: func(head string) string {
+			return marker(runCursor, runBase, "acme/api") + marker(runCursor, head, "acme/api")
+		}},
+		"range of 300 files": {
+			body: func(head string) string { return marker(runCursor, head, "acme/api") },
+			setup: func(fake *githubtest.Fake, head string) {
+				fake.SetCompare("acme/api", runCursor, head, []byte(`{"status":"ahead","files":[`+strings.Join(many, ",")+`]}`))
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			fake, m, r, head, n := botPRFixture(t, "", "dirty")
+			fake.SetPullBody("acme/kb", n, tc.body(head))
+			if tc.setup != nil {
+				tc.setup(fake, head)
+			}
+			fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+			botHead, defHead := fake.Ref("acme/kb", "okf/acme/api"), fake.Ref("acme/kb", "main")
+
+			st := runSource(t, r)
+			if st.LastError != "" || len(st.DroppedPages) != 0 {
+				t.Fatalf("status = %+v", st)
+			}
+			got := fake.Ref("acme/kb", "okf/acme/api")
+			if !slices.Equal(fake.Parents("acme/kb", got), []string{defHead, botHead}) {
+				t.Fatalf("parents = %v", fake.Parents("acme/kb", got))
+			}
+			if files := fake.Files("acme/kb", got); !strings.Contains(files[runPagePath], "Package a.") || !strings.Contains(files[runPagePath], "source_sha: "+head) {
+				t.Errorf("page = %q", files[runPagePath])
+			}
+			if m.calls != 1 || !strings.Contains(m.bodies[0], "Edited by a human.") {
+				t.Fatalf("model calls = %d", m.calls)
+			}
+			if body := fake.PullRequests("acme/kb")[0].Body; !strings.Contains(body, "regenerated from their provenance at `"+head[:7]+"`") {
+				t.Errorf("body = %q", body)
+			}
+			if c := cursorOf(fake); c != head+"\n" {
+				t.Errorf("cursor = %q", c)
+			}
+		})
+	}
+}
+
+// Later runs that change no page leave the cursor ahead of the PR's last
+// range. The repair regenerates at that range's end all the same.
+func TestRunnerRepairsWithTheCursorAheadOfThePR(t *testing.T) {
+	fake, m, r, end, n := botPRFixture(t, "", "dirty")
+	fake.SetFile("acme/api", "main", "README.md", "later\n")
+	head := fake.Ref("acme/api", "main")
+	fake.SetRepo("acme/api", "main", head)
+	fake.SetCompare("acme/api", head, end, []byte(`{"status":"behind","files":[]}`))
+	fake.SetFile("acme/kb", "kb-state", "cursors/acme/api", head+"\n")
+	fake.SetPullBody("acme/kb", n, "<!-- okf:range "+runBase+".."+end+" -->\n### reconcile acme/api\n")
+	fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+
+	st := runSource(t, r)
+	if st.LastError != "" || m.calls != 1 || !strings.Contains(fake.Files("acme/kb", "okf/acme/api")[runPagePath], "source_sha: "+end) {
+		t.Fatalf("status = %+v, model calls %d", st, m.calls)
+	}
+	if c := cursorOf(fake); c != head+"\n" {
+		t.Errorf("cursor = %q", c)
+	}
+}
+
+// A head regenerated from provenance is not gated, reviewed or approved, also
+// when a plan is remembered for the old head.
+func TestRunnerDoesNotReviewAHeadRegeneratedFromProvenance(t *testing.T) {
+	f := newRereview(t, "dirty", "clean", 1)
+	many := make([]string, plan.MaxCompareFiles)
+	for i := range many {
+		many[i] = `{"filename":"f` + strconv.Itoa(i) + `","status":"modified"}`
+	}
+	f.fake.SetCompare("acme/api", runBase, f.head, []byte(`{"status":"ahead","files":[`+strings.Join(many, ",")+`]}`))
+	f.fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+	f.remember(f.old)
+	approveOldHead(f.fake, f.n, f.old)
+
+	f.run(t)
+	if got := f.fake.Ref("acme/kb", "okf/acme/api"); got == f.old {
+		t.Fatal("the branch did not move")
+	}
+	if got := reviewStates(f.fake, f.n); got[1] != "DISMISSED" || got[2] != "APPROVED" {
+		t.Errorf("review states = %v", got)
+	}
+	if len(f.posted()) != 0 || f.model.calls != 1 || f.gated() {
+		t.Errorf("reviews %+v, model calls %d, gated %v: want the write call only", f.posted(), f.model.calls, f.gated())
+	}
+}
+
+// Nor is it when the same run proposes new commits on top.
+func TestRunnerDoesNotReviewAPushAfterARegenerationFromProvenance(t *testing.T) {
+	fake, _, r, head, n := botPRFixture(t, "", "dirty")
+	fake.SetPullBody("acme/kb", n, "<!-- okf:range "+runBase+".."+head+" -->\n### reconcile acme/api\n")
+	fake.SetFile("acme/kb", "kb-state", "cursors/acme/api", runBase+"\n")
+	fake.SetFile("acme/kb", "main", ".kb/routing.yaml", rrRouting)
+	fake.SetFile("acme/kb", "main", rrExtra, provPage(runBase, "Extra, old."))
+	fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+	// The repaired page is ahead of the range the run proposes on top.
+	fake.SetCompare("acme/api", head, runBase, []byte(`{"status":"behind","files":[]}`))
+
+	st := runSource(t, r)
+	if st.LastError != "" || cursorOf(fake) != head+"\n" {
+		t.Fatalf("status = %+v, cursor %q", st, cursorOf(fake))
+	}
+	if files := fake.Files("acme/kb", "okf/acme/api"); !strings.Contains(files[rrExtra], "Package a.") {
+		t.Fatalf("nothing was proposed: %v", files)
+	}
+	for _, req := range fake.Requests() {
+		if strings.HasSuffix(req, "/files") || strings.HasPrefix(req, "POST ") && strings.HasSuffix(req, "/reviews") {
+			t.Errorf("the head reached the gate or the review: %s", req)
+		}
 	}
 }
