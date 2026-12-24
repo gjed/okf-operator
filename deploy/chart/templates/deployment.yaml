@@ -44,8 +44,18 @@ spec:
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}
-          {{- if or .Values.otlpEndpoint .Values.env }}
+          {{- if or .Values.otlpEndpoint .Values.env .Values.workloadIdentity.enabled }}
           env:
+            {{- if .Values.workloadIdentity.enabled }}
+            - name: OKF_POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: OKF_SERVICE_ACCOUNT
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.serviceAccountName
+            {{- end }}
             {{- with .Values.otlpEndpoint }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
               value: {{ . | quote }}

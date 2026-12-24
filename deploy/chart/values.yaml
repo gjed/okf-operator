@@ -37,6 +37,18 @@ serviceAccount:
 #         - knowledge-webhook
 secrets: []
 
+# Lets a KnowledgeBase model use Workload Identity Federation (its `federation`
+# block) instead of an API key: the controller gets `create` on
+# `serviceaccounts/token` for its own ServiceAccount only, and learns its name
+# and namespace from the downward API.
+#
+# The IDs in a federation block are not secret. With this on, anyone who can
+# create a KnowledgeBase in a watched namespace can use every federation rule
+# that trusts the controller's ServiceAccount, and so spend on its workspace. A
+# Secret reference is limited to its namespace; this is not.
+workloadIdentity:
+  enabled: false
+
 # OTLP receiver for traces and metrics, for example
 # http://otel-collector.observability:4318. Empty exports nothing.
 otlpEndpoint: ""

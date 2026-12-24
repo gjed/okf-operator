@@ -60,6 +60,40 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "okf-operator.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.workloadIdentity.enabled }}
+---
+# Tokens of the controller's own ServiceAccount only, for workload identity
+# federation.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "okf-operator.fullname" . }}-workload-identity
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "okf-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    resourceNames:
+      - {{ include "okf-operator.serviceAccountName" . | quote }}
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "okf-operator.fullname" . }}-workload-identity
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "okf-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "okf-operator.fullname" . }}-workload-identity
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "okf-operator.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- $seen := dict }}
 {{- range $i, $entry := .Values.secrets }}
 {{- $ns := default $.Release.Namespace $entry.namespace }}
