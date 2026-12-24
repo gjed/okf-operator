@@ -1,6 +1,6 @@
 // Package model calls one OpenAI-compatible chat completions endpoint. It
 // sends text and returns text: no tools, no function calls, no retries, and no
-// credentials other than the model API key.
+// credentials other than the model API key or the access token used instead.
 package model
 
 import (
@@ -29,10 +29,13 @@ var defaultHTTP = &http.Client{Timeout: requestTimeout}
 
 // Client calls a chat completions endpoint.
 type Client struct {
-	BaseURL string       // e.g. http://localhost:11434/v1; requests go to BaseURL + "/chat/completions"
-	Model   string       // model name sent with each request
-	APIKey  string       // optional; when empty no Authorization header is sent
-	HTTP    *http.Client // nil → 5-minute timeout client
+	BaseURL string // e.g. http://localhost:11434/v1; requests go to BaseURL + "/chat/completions"
+	Model   string // model name sent with each request
+	APIKey  string // optional; when empty no Authorization header is sent
+	// Token, when set, is called before each request and its result is used as
+	// APIKey, so a short-lived token is never held for longer than one request.
+	Token func(context.Context) (string, error)
+	HTTP  *http.Client // nil → 5-minute timeout client
 	// Temperature is sent only when non-nil; nil leaves the endpoint's default,
 	// since Claude 4.7 and later reject values below 1.
 	Temperature *float64
@@ -84,8 +87,18 @@ type chatResponse struct {
 
 // Complete sends r and returns the first choice. An HTTP status of 400 or
 // above, a transport error, or a reply with no choices is an error. Error
-// messages never contain APIKey.
+// messages never contain APIKey or the token of this request.
 func (c *Client) Complete(ctx context.Context, r Request) (Reply, error) {
+	if c.Token != nil {
+		token, err := c.Token(ctx)
+		if err != nil {
+			return Reply{}, c.fail("model access token", err)
+		}
+		// A copy, so fail redacts this request's token.
+		cc := *c
+		cc.APIKey = token
+		c = &cc
+	}
 	body, err := json.Marshal(chatRequest{
 		Model: c.Model,
 		Messages: []message{

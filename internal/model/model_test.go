@@ -3,9 +3,11 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -235,5 +237,51 @@ func TestCompleteTemperatureSentWhenSet(t *testing.T) {
 	}
 	if v, ok := gotBody["temperature"]; !ok || v != float64(0) {
 		t.Errorf("temperature = %v (present %v), want 0", v, ok)
+	}
+}
+
+func TestCompleteAsksForATokenPerRequest(t *testing.T) {
+	var auth []string
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, okBody)
+	})
+	tokens := []string{"token-first-123456", "token-second-123456"}
+	c := &Client{BaseURL: srv.URL, Model: "m1", Token: func(context.Context) (string, error) {
+		next := tokens[0]
+		tokens = tokens[1:]
+		return next, nil
+	}}
+	for range 2 {
+		if _, err := c.Complete(context.Background(), Request{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"Bearer token-first-123456", "Bearer token-second-123456"}; !slices.Equal(auth, want) {
+		t.Errorf("Authorization = %v, want %v", auth, want)
+	}
+	if c.APIKey != "" {
+		t.Error("the client kept the token")
+	}
+}
+
+func TestCompleteRedactsAnEchoedToken(t *testing.T) {
+	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "bad "+r.Header.Get("Authorization"))
+	})
+	c := &Client{BaseURL: srv.URL, Model: "m1", Token: func(context.Context) (string, error) { return "token-echoed-123456", nil }}
+	_, err := c.Complete(context.Background(), Request{})
+	if err == nil || !strings.Contains(err.Error(), "bad Bearer [REDACTED]") {
+		t.Fatalf("err = %v, want the token redacted", err)
+	}
+}
+
+func TestCompleteWithoutATokenSendsNothing(t *testing.T) {
+	var calls int
+	srv := newServer(t, func(http.ResponseWriter, *http.Request) { calls++ })
+	c := &Client{BaseURL: srv.URL, Model: "m1", Token: func(context.Context) (string, error) { return "", errors.New("denied") }}
+	if _, err := c.Complete(context.Background(), Request{}); err == nil || !strings.Contains(err.Error(), "denied") || calls != 0 {
+		t.Fatalf("err = %v after %d calls", err, calls)
 	}
 }
