@@ -55,7 +55,7 @@ Defines `okf-operator controller`: the Kubernetes operator that runs the pipelin
 
 ### Requirement: Level-triggered runs
 
-A webhook SHALL only enqueue a `Source`. Every run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a positive requeue no longer than the requeue interval and no longer than the time to the next scheduled reconcile or reconcile retry, with a minimum of one second for a pending retry.
+A webhook SHALL only enqueue a `Source`. Every run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a positive requeue no longer than the requeue interval and no longer than the time to the next scheduled reconcile or reconcile retry, with a minimum of one second for the pending retry of a due reconcile whose last attempt time is recorded. A run of a `Source` whose `KnowledgeBase` is missing SHALL requeue after the requeue interval.
 
 #### Scenario: Periodic requeue without webhook
 
@@ -64,8 +64,13 @@ A webhook SHALL only enqueue a `Source`. Every run SHALL plan from the `kb-state
 
 #### Scenario: Retry already due
 
-- **WHEN** a failed reconcile's retry is due and a run ends without having run it
+- **WHEN** a failed reconcile's retry is due and a run of a `Source` with its `KnowledgeBase` ends without having run it
 - **THEN** the requeue delay is one second
+
+#### Scenario: Missing KnowledgeBase
+
+- **WHEN** a failed reconcile's retry is due and the `KnowledgeBase` of the `Source` is missing
+- **THEN** the requeue delay is the requeue interval
 
 ### Requirement: Webhook receiver
 
