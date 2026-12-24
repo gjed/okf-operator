@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -115,5 +116,50 @@ func TestDroppedChangeSurvivesALaterUpdate(t *testing.T) {
 				t.Errorf("second reconcile = %+v, %v, want nothing", second, err)
 			}
 		})
+	}
+}
+
+// The CLI hands the plan over as JSON, so an entry whose every routed path
+// waits for a later run must keep its empty set: an omitted one makes write
+// carry the page's set forward with the files of the hunks.
+func TestEmptyRoutedPathsSurviveThePlanJSON(t *testing.T) {
+	f := newFixture(t, "version: 1\nsources:\n  - repo: acme/api\n    bundle: product\n    routes:\n"+
+		"      - page: product/p.md\n        paths: [\"src/a.go\", \"src/c.go\"]\n", "src/a.go")
+	f.cursor(f.head)
+	f.page("product/p.md", recorded(baseB, []string{"src/c.go"}, "src/c.go"))
+	f.compare(baseB, "ahead",
+		map[string]any{"filename": "src/a.go", "status": "modified", "changes": 2, "patch": "@@ -1 +1 @@\n-old\n+new\n"},
+		map[string]any{"filename": "src/c.go", "status": "removed", "changes": 1, "patch": "@@ -1 +0,0 @@\n-old\n"})
+	built, err := f.build(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := plan.Encode(&buf, built); err != nil {
+		t.Fatal(err)
+	}
+	p, err := write.DecodePlan(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	prov, err := github.NewProvider(github.Config{APIURL: f.fake.APIURL(), Token: "ghp_test0123456789"},
+		github.ReadContents(testSource, testKB), &github.Secrets{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := write.Run(t.Context(), p, write.Deps{
+		Source: plan.GitHubDiffer{Clients: prov}, Model: &rewriteModel{}, Validator: write.BaseValidator{}, KnowledgeDir: f.dir,
+		ModelName: "m1", ToolVersion: "1.0.0", MaxPages: 10, MaxTokensPerPage: 16000,
+		Now: func() time.Time { return time.Unix(0, 0) }, Logger: slog.New(slog.DiscardHandler),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.build(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(next.Reconcile.Pages) != 1 || next.Reconcile.Pages[0].Reason != plan.ReasonWidened {
+		t.Fatalf("next entries = %+v, want the page widened", next.Reconcile.Pages)
 	}
 }

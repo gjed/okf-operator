@@ -87,7 +87,7 @@ type ReconcilePage struct {
 	Reason      string   `json:"reason"`
 	Evidence    string   `json:"evidence"`
 	Base        string   `json:"base"`
-	RoutedPaths []string `json:"routed_paths,omitempty"`
+	RoutedPaths []string `json:"routed_paths,omitzero"`
 }
 
 // DeletionCandidate is a page whose routes and source paths match nothing at
