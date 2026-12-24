@@ -2,6 +2,7 @@ package controller
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -110,5 +111,21 @@ func TestRunnerRecordsDropsOfARegeneration(t *testing.T) {
 	}
 	if got := f.fake.Files("acme/kb", "okf/acme/api")[runPagePath]; got != f.fake.Files("acme/kb", "main")[runPagePath] {
 		t.Errorf("conflicting page is not the default branch's version: %.200q", got)
+	}
+}
+
+// The repair is pushed before the PR body is edited, so its drops are recorded
+// although the edit fails.
+func TestRunnerRecordsDropsWhenTheRepairNoteFails(t *testing.T) {
+	f := newRereview(t, "dirty", "clean", 0)
+	f.fake.SetFile("acme/kb", "main", runPagePath, humanPage+strings.Repeat("A long line of the page.\n", 2500))
+	f.fake.FailStatus["PATCH /repos/acme/kb/pulls/"+strconv.Itoa(f.n)] = 502
+
+	st := runSource(t, f.r)
+	if !strings.HasPrefix(st.LastError, "repair: ") || f.fake.Ref("acme/kb", "okf/acme/api") == f.old {
+		t.Fatalf("status = %+v", st)
+	}
+	if want := []v1alpha1.DroppedPage{{Path: runPagePath, Reason: "over_budget"}}; !slices.Equal(st.DroppedPages, want) {
+		t.Fatalf("droppedPages = %+v", st.DroppedPages)
 	}
 }

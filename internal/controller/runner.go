@@ -348,10 +348,13 @@ func (r *run) pipeline(ctx context.Context) error {
 			})
 			return rep, err
 		})
+		// A Repaired value means the repair was pushed, even with an error.
+		if rep != nil {
+			r.out.RepairDropped = dropped
+		}
 		if err != nil {
 			return err
 		}
-		r.out.RepairDropped = dropped
 		if err := r.dismissSuperseded(ctx, h.pull, rep.Head); err != nil {
 			return err
 		}
