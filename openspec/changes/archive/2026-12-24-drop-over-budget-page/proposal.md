@@ -6,7 +6,7 @@ One page over the token budget fails the whole `write` run before any model call
 
 ## What Changes
 
-- **BREAKING**: `write` drops a page over `--max-tokens-per-page` with reason `over_budget` and processes the rest, and exits 0 where it used to exit 1. More than `--max-pages` pages still fails.
+- `write` drops a page over `--max-tokens-per-page` with reason `over_budget` and processes the rest, and exits 0 where it used to exit 1. More than `--max-pages` pages still fails.
 - A `KnowledgeBase` takes an optional `spec.limits` with `maxPages` and `maxTokensPerPage`, for `write` and `review`.
 - A `Source` lists the dropped pages and their reasons in `status.droppedPages`, and the run's event names them.
 
