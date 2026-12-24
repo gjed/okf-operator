@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 
 	"github.com/gjed/okf-operator/internal/github"
 )

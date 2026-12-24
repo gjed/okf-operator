@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
 	"sigs.k8s.io/controller-runtime/pkg/client"

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 func client(t *testing.T, f *Fake) *gogithub.Client {

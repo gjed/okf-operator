@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 )
 
 const requestTimeout = 30 * time.Second
@@ -49,7 +49,6 @@ type Provider struct {
 	access  Access
 	secrets *Secrets
 	logger  *slog.Logger
-	http    *http.Client
 	key     *rsa.PrivateKey
 	now     func() time.Time
 
@@ -65,7 +64,6 @@ func NewProvider(cfg Config, access Access, secrets *Secrets, logger *slog.Logge
 		access:  access,
 		secrets: secrets,
 		logger:  logger,
-		http:    &http.Client{Timeout: requestTimeout},
 		now:     time.Now,
 		cache:   map[string]*gogithub.Client{},
 	}
@@ -118,7 +116,7 @@ func (p *Provider) ClientFor(ctx context.Context, owner string) (*gogithub.Clien
 
 func (p *Provider) client(token string) (*gogithub.Client, error) {
 	return gogithub.NewClient(
-		gogithub.WithHTTPClient(p.http),
+		gogithub.WithTimeout(requestTimeout),
 		gogithub.WithAuthToken(token),
 		gogithub.WithURLs(&p.cfg.APIURL, nil),
 	)
@@ -153,7 +151,7 @@ func (p *Provider) mint(ctx context.Context, owner string) (string, error) {
 		return "", fmt.Errorf("find GitHub App installation for %s/%s: %w", owner, names[0], err)
 	}
 	perms := p.access.Permissions
-	tok, _, err := app.Apps.CreateInstallationToken(ctx, inst.GetID(), &gogithub.InstallationTokenOptions{
+	tok, _, err := app.Apps.CreateInstallationToken(ctx, inst.GetID(), gogithub.CreateInstallationTokenRequest{
 		Repositories: names,
 		Permissions:  &perms,
 	})

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	gogithub "github.com/google/go-github/v93/github"
+	gogithub "github.com/google/go-github/v94/github"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
@@ -161,7 +161,7 @@ func (g GitHub) Approve(ctx context.Context, repo string, n int, sha, body strin
 	if err != nil {
 		return err
 	}
-	_, _, err = c.PullRequests.CreateReview(ctx, owner, name, n, &gogithub.PullRequestReviewRequest{
+	_, _, err = c.PullRequests.CreateReview(ctx, owner, name, n, gogithub.PullRequestReviewRequest{
 		CommitID: &sha,
 		Body:     &body,
 		Event:    new("APPROVE"),
