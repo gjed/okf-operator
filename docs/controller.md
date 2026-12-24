@@ -116,7 +116,7 @@ spec:
   repository: example-org/api
   knowledgeBaseRef: {name: knowledge}
   requeueInterval: 1h       # default
-  reconcileInterval: 168h   # default, weekly; 0s disables
+  reconcileInterval: 168h   # default, weekly; 0s disables the schedule, not recovery
 ```
 
 Secrets are referenced by name only and hold fixed keys:
@@ -143,17 +143,17 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 
 ### Source status
 
-| Field                      | Meaning                                                                                                   |
-| -------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `conditions[Ready]`        | `True` after a successful run; `False` with reason `<Stage>Failed` and the redacted error                 |
-| `conditions[Reconciled]`   | The same for the last reconcile run only: a failure stays `False` until a reconcile succeeds              |
-| `lastRunTime`              | When the last run finished                                                                                |
-| `lastRunMode`              | `plan` or `reconcile`                                                                                     |
-| `lastCursor`               | The commit the cursor held after the last run, as `propose` reported it                                   |
-| `lastPR`                   | Number and URL of the bot PR                                                                              |
-| `lastError`                | The redacted error of the last run, empty after a success                                                 |
-| `lastReconcileTime`        | When the last successful reconcile run started                                                            |
-| `lastReconcileAttemptTime` | When the last reconcile run, successful or not, finished                                                  |
+| Field                      | Meaning                                                                                                                       |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `conditions[Ready]`        | `True` after a successful run; `False` with the redacted error and reason `<Stage>Failed`, or `ReconcileRequired` (see below) |
+| `conditions[Reconciled]`   | The same for the last reconcile run only: a failure stays `False` until a reconcile succeeds                                  |
+| `lastRunTime`              | When the last run finished                                                                                                    |
+| `lastRunMode`              | `plan` or `reconcile`                                                                                                         |
+| `lastCursor`               | The commit the cursor held after the last run, as `propose` reported it                                                       |
+| `lastPR`                   | Number and URL of the bot PR                                                                                                  |
+| `lastError`                | The redacted error of the last run, empty after a success                                                                     |
+| `lastReconcileTime`        | When the last successful reconcile run started                                                                                |
+| `lastReconcileAttemptTime` | When the last reconcile run, successful or not, finished                                                                      |
 
 `lastCursor` is informational: every run reads the cursor from `kb-state`. Every run also records a `RunSucceeded` or `RunFailed` event on the `Source`.
 
@@ -178,7 +178,7 @@ The bot logins come from `GET /app` and are learned on each knowledge base's fir
 1. Find the open bot PR and read its `mergeable_state`. A PR that is `behind` is updated with update-branch and a `dirty` one has its conflicting pages regenerated, see [Repairing a bot PR](state.md#repairing-a-bot-pr). Approvals of the review App on any other commit of the PR are dismissed. The checkout commit is the PR's head after the repair, else the default branch head.
 1. Download that commit with `GET /repos/{owner}/{repo}/tarball/{sha}` into a temporary directory, removed after the run. The image has no git.
 1. Read `.kb/routing.yaml` from the default branch head, as the README asks CLI users to pass with `--routing`: the bot branch's copy is as old as its PR.
-1. `plan`, or `reconcile` when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables retries too.
+1. `plan`, or `reconcile` when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too.
 1. `write` against the checkout, then `propose` with the checkout commit as the knowledge base.
 1. Only for a `plan` run whose `propose` opened or updated the PR: `gate` without the review. If it passes, read the review App Secret and the reviewer model key, run `review`, `gate` with the review result, and `approve` with the review App.
 1. A run whose `propose` pushed nothing, while the bot PR head is still the one the controller last pushed, runs `gate` without the review on that head again, with the plan remembered from that push. It does not review or approve, unless this run's repair moved the head: then it runs the full step above on the repaired head, with the plan of the whole range, so the approval the repair dismissed is given again.
@@ -186,6 +186,16 @@ The bot logins come from `GET /app` and are learned on each knowledge base's fir
 The deterministic gate runs first, so a PR that can never auto-merge costs no reviewer tokens. A reconcile PR always goes to a human, and a run whose `propose` pushed nothing only gates again, apart from the repaired head above. `review` reads GitHub as the writer App: the review App is installed on the knowledge repo only and is used to approve and dismiss.
 
 The pipeline runs in the controller process. A Job per run is the upgrade path when each step needs its own Secrets.
+
+### Recovery
+
+A `plan` run that fails because the cursor diverged from the source history (a force-push or history rewrite) or because the range lists 300 or more files can only be continued by `reconcile`. It sets `Ready` to `False` with reason `ReconcileRequired`, and the next run, one second later, is a `reconcile`, whatever `reconcileInterval` says. A successful one is like any other: it re-anchors the cursor, sets `lastReconcileTime`, from which the next scheduled reconcile counts, and the run after it is a `plan`. Its PR goes to a human.
+
+- A recovery that fails is followed by a `plan` run and retried with the backoff of step 6, counted from when `Ready` turned `False`: with the default `requeueInterval` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A webhook meanwhile runs `plan`. If `Ready` was already `False` for another reason, the waits start longer.
+- `reconcileInterval: 0s` disables the schedule and the retries of scheduled reconciles, not recovery, which is the only way out of a diverged cursor.
+- A source HEAD that is behind the cursor does not start a recovery, because `reconcile` refuses to move the cursor back. The `Source` recovers when its HEAD moves past the cursor again, or diverges from it.
+- A diverged range found while [repairing a bot PR](state.md#repairing-a-bot-pr) does not start one either: `reconcile` would go through the same repair first. Resolve that PR by hand or close it.
+- A recovery that selects more than 10 pages ([issue 75](https://github.com/gjed/okf-operator/issues/75)) or a page over the token budget ([issue 74](https://github.com/gjed/okf-operator/issues/74)) still fails and backs off.
 
 ### Serialisation
 

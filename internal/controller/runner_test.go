@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 
@@ -381,5 +382,52 @@ func TestRunnerNeverReviewsARepairedReconcilePR(t *testing.T) {
 		if strings.Contains(req, "/files") || (strings.HasPrefix(req, "POST ") && strings.HasSuffix(req, "/reviews")) {
 			t.Errorf("the repaired reconcile PR reached the gate or the review: %s", req)
 		}
+	}
+}
+
+// A force-pushed source: plan finds the cursor diverged, the next run
+// reconciles long before the schedule and re-anchors the cursor, and the run
+// after it plans again.
+func TestRunnerRecoversADivergedCursor(t *testing.T) {
+	m := newModel(t, pageReply)
+	fake, head, _, r, _, runLogs := newRunFixture(t, m, 0)
+	run := func() v1alpha1.SourceStatus {
+		t.Helper()
+		if _, err := r.Reconcile(context.Background(), request("api")); err != nil {
+			t.Fatal(err)
+		}
+		return getSource(t, r, "api").Status
+	}
+
+	st := run()
+	if st.LastRunMode != v1alpha1.ModePlan || !strings.Contains(st.LastError, "reconcile required") || cursorOf(fake) != runCursor+"\n" {
+		t.Fatalf("diverged run: status %+v, cursor %q", st, cursorOf(fake))
+	}
+	st = run()
+	if st.LastRunMode != v1alpha1.ModeReconcile || st.LastError != "" || st.LastReconcileTime == nil || st.LastPR == nil {
+		t.Fatalf("recovery run: status %+v\nlogs:\n%s", st, runLogs.String())
+	}
+	if c := cursorOf(fake); c != head+"\n" {
+		t.Fatalf("cursor = %q, want the source head", c)
+	}
+	if st = run(); st.LastRunMode != v1alpha1.ModePlan || st.LastError != "" {
+		t.Fatalf("run after recovery: status %+v", st)
+	}
+}
+
+// A diverged range in repair is not a diverged cursor: a reconcile would go
+// through the same repair first.
+func TestRunnerDivergedRepairDoesNotAskForAReconcile(t *testing.T) {
+	body := "Knowledge updates.\n\n<!-- okf:range " + runCursor + ".." + strings.Repeat("d", 40) + " -->\n### acme/api\n\nPages:\n\n- changed: `" + runPagePath + "`\n"
+	fake, _, r, head, _ := botPRFixture(t, body, "dirty")
+	fake.SetCompare("acme/api", runCursor, strings.Repeat("d", 40), []byte(`{"status":"diverged","files":[]}`))
+	fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+	if _, err := r.Reconcile(context.Background(), request("api")); err != nil {
+		t.Fatal(err)
+	}
+	st := getSource(t, r, "api").Status
+	cond := apimeta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReady)
+	if cond == nil || cond.Reason != "RepairFailed" || !strings.Contains(st.LastError, "reconcile required") {
+		t.Fatalf("status = %+v, cursor %q, head %s", st, cursorOf(fake), head)
 	}
 }

@@ -73,7 +73,8 @@ spec:
                 default: 168h
                 description: |-
                   ReconcileInterval is the time between two reconcile runs, weekly by
-                  default. 0s disables them.
+                  default. 0s disables the schedule; a plan run that requires a
+                  reconcile still starts one.
                 type: string
               repository:
                 description: Repository is the source repo, owner/name.

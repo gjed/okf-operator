@@ -113,7 +113,14 @@ type run struct {
 
 // fail wraps err as a RunError of stage with every known secret redacted.
 func (r *run) fail(stage string, err error) error {
-	return &RunError{Stage: stage, Msg: r.secrets.Redact(err.Error())}
+	return &RunError{Stage: stage, Msg: r.secrets.Redact(err.Error()), ReconcileRequired: stage == StagePlan && reconcileRequired(err)}
+}
+
+// reconcileRequired reports whether a reconcile can continue where plan
+// failed. A HEAD behind the cursor comes with ErrDiverged, but reconcile
+// refuses it too.
+func reconcileRequired(err error) bool {
+	return errors.Is(err, plan.ErrIncomplete) || errors.Is(err, plan.ErrDiverged) && !errors.Is(err, plan.ErrBehind)
 }
 
 // stage runs fn in a child span named after stage, so the span annotations
