@@ -415,19 +415,34 @@ func TestRunnerRecoversADivergedCursor(t *testing.T) {
 	}
 }
 
-// A diverged range in repair is not a diverged cursor: a reconcile would go
-// through the same repair first.
-func TestRunnerDivergedRepairDoesNotAskForAReconcile(t *testing.T) {
-	body := "Knowledge updates.\n\n<!-- okf:range " + runCursor + ".." + strings.Repeat("d", 40) + " -->\n### acme/api\n\nPages:\n\n- changed: `" + runPagePath + "`\n"
-	fake, _, r, head, _ := botPRFixture(t, body, "dirty")
-	fake.SetCompare("acme/api", runCursor, strings.Repeat("d", 40), []byte(`{"status":"diverged","files":[]}`))
+// A diverged range in repair is not a diverged cursor: the pages are
+// regenerated from their provenance.
+func TestRunnerRepairsOverADivergedRange(t *testing.T) {
+	body := "Knowledge updates.\n\n<!-- okf:range " + runCursor + "..HEAD -->\n### acme/api\n\nPages:\n\n- changed: `" + runPagePath + "`\n"
+	fake, m, r, head, n := botPRFixture(t, body, "dirty")
+	fake.SetPullBody("acme/kb", n, strings.Replace(body, "HEAD", head, 1))
 	fake.SetFile("acme/kb", "main", runPagePath, humanPage)
-	if _, err := r.Reconcile(context.Background(), request("api")); err != nil {
-		t.Fatal(err)
+	st := runSource(t, r)
+	if st.LastError != "" || m.calls != 1 || !strings.Contains(fake.Files("acme/kb", "okf/acme/api")[runPagePath], "Package a.") {
+		t.Fatalf("status = %+v, model calls %d", st, m.calls)
 	}
-	st := getSource(t, r, "api").Status
+}
+
+// A repair that still fails, here because the range's end commit no longer
+// resolves, asks for no reconcile, which would go through the same repair.
+func TestRunnerFailedRepairDoesNotAskForAReconcile(t *testing.T) {
+	gone := strings.Repeat("d", 40)
+	body := "Knowledge updates.\n\n<!-- okf:range " + runCursor + ".." + gone + " -->\n### acme/api\n\nPages:\n\n- changed: `" + runPagePath + "`\n"
+	fake, m, r, _, _ := botPRFixture(t, body, "dirty")
+	fake.SetCompare("acme/api", runCursor, gone, []byte(`{"status":"diverged","files":[]}`))
+	fake.SetFile("acme/kb", "main", runPagePath, humanPage)
+	botHead := fake.Ref("acme/kb", "okf/acme/api")
+	st := runSource(t, r)
 	cond := apimeta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReady)
-	if cond == nil || cond.Reason != "RepairFailed" || !strings.Contains(st.LastError, "reconcile required") {
-		t.Fatalf("status = %+v, cursor %q, head %s", st, cursorOf(fake), head)
+	if cond == nil || cond.Reason != "RepairFailed" || !strings.HasPrefix(st.LastError, "repair: bot PR #") {
+		t.Fatalf("status = %+v", st)
+	}
+	if m.calls != 0 || fake.Ref("acme/kb", "okf/acme/api") != botHead {
+		t.Fatalf("a failed repair wrote: model calls %d", m.calls)
 	}
 }

@@ -43,7 +43,7 @@ Defines `okf-operator controller`: the Kubernetes operator that runs the pipelin
 
 `Source` status SHALL carry a `Ready` condition, the last run time and mode, the last cursor seen, the last PR, the last error, the last successful reconcile time, the last reconcile attempt time, the progress of a reconcile that runs in batches and the dropped pages. It SHALL carry a `Reconciled` condition that only a reconcile run changes: `False` with the failed stage as reason and the redacted error as message after a failed one, `True` after a successful one. A `plan` run that fails at the `plan` stage because only a reconcile can continue (the cursor diverged, or the range is incomplete; not a source HEAD behind the cursor), or at `write` because it has more `update` and `create` pages than `maxPages`, SHALL give `Ready` the reason `ReconcileRequired`. `Ready`'s transition time SHALL come from the controller clock. The controller SHALL never read the cursor from status.
 
-The dropped pages SHALL be a list of page path and drop reason, keyed by path, of every reason. A run SHALL record its drops once `propose` succeeded, even when a later stage fails, and SHALL leave the list as it is otherwise. A reconcile run or batch whose `propose` succeeded SHALL replace, with its drops, the entries of the pages in the part of the path order it looked at; a `plan` run SHALL only add and update entries. The drops of a bot PR regeneration SHALL be added once the repair pushed, unless a reconcile of the same run looks at their page. The run's event SHALL name the pages the run dropped. Drops alone SHALL NOT make `Ready` `False`.
+The dropped pages SHALL be a list of page path and drop reason, keyed by path, of every reason. A run SHALL record its drops once `propose` succeeded, even when a later stage fails, and SHALL leave the list as it is otherwise. A reconcile run or batch whose `propose` succeeded SHALL replace, with its drops, the entries of the pages in the part of the path order it looked at; a `plan` run SHALL only add and update entries. The drops of a bot PR regeneration, and the pages it left out over the page limit with the reason `over_page_limit`, SHALL be added once the repair pushed, unless a reconcile of the same run looks at their page. The run's event SHALL name the pages the run dropped. Drops alone SHALL NOT make `Ready` `False`.
 
 #### Scenario: Successful run status
 
@@ -77,8 +77,13 @@ The dropped pages SHALL be a list of page path and drop reason, keyed by path, o
 
 #### Scenario: Diverged range in a repair
 
-- **WHEN** the regeneration of a conflicting bot PR fails because its range diverged
-- **THEN** `Ready` has reason `RepairFailed`
+- **WHEN** the range of a conflicting bot PR diverged
+- **THEN** the pages are regenerated from their provenance and the run does not fail for it
+
+#### Scenario: Failed repair
+
+- **WHEN** the regeneration of a conflicting bot PR fails
+- **THEN** `Ready` has reason `RepairFailed`, not `ReconcileRequired`
 
 #### Scenario: Dropped page listed
 
@@ -113,7 +118,7 @@ The dropped pages SHALL be a list of page path and drop reason, keyed by path, o
 #### Scenario: Repair over the page limit
 
 - **WHEN** the regeneration of a conflicting bot PR has more than `maxPages` conflicting pages
-- **THEN** `Ready` has reason `RepairFailed`
+- **THEN** the first `maxPages` pages in path order are regenerated and the dropped pages hold the others with the reason `over_page_limit`
 
 #### Scenario: Partial batch
 
@@ -243,7 +248,7 @@ A run SHALL repair the open bot PR, if any, then materialise the knowledge check
 
 ### Requirement: Bot PR repair
 
-A run SHALL read the merge state of the open bot PR before the checkout and repair the PR when it is `behind` (update-branch) or `dirty` (regeneration of the conflicting pages). The repair SHALL use the writer App's knowledge-repo token. It SHALL fail the run, with the stage `checkout` for the merge-state read and update-branch and the stage `repair` for a regeneration, when it cannot complete.
+A run SHALL read the merge state of the open bot PR before the checkout and repair the PR when it is `behind` (update-branch) or `dirty` (regeneration of the conflicting pages). The repair SHALL use the writer App's knowledge-repo token. It SHALL fail the run, with the stage `checkout` for the merge-state read and update-branch and the stage `repair` for a regeneration, when it cannot complete. A regeneration of more than `maxPages` pages SHALL NOT send more than `maxPages` to the model.
 
 #### Scenario: Update-branch fails
 
@@ -252,7 +257,7 @@ A run SHALL read the merge state of the open bot PR before the checkout and repa
 
 #### Scenario: Regeneration refused
 
-- **WHEN** the repair refuses a PR whose body omits its earlier ranges
+- **WHEN** the repair refuses a PR whose body records no source range
 - **THEN** the run fails at the stage `repair` and the cursor is unchanged
 
 ### Requirement: Gate, review and approval
@@ -353,7 +358,7 @@ A failed dismissal SHALL fail the run at the stage `dismiss`, and a run that fai
 
 ### Requirement: Repaired head is reviewed and approved again
 
-When a run's repair moved the bot PR head, by update-branch or by the regeneration commit, and `propose` pushes nothing, the controller SHALL run the gate, review and approval on the repaired head as it does after a push, with the plan remembered for the head, instead of only gating it again. The review SHALL cover the plan of the PR's whole range. When `propose` pushes new commits the run SHALL review and approve once.
+When a run's repair moved the bot PR head, by update-branch or by the regeneration commit over the PR's range or without a conflicting page, and `propose` pushes nothing, the controller SHALL run the gate, review and approval on the repaired head as it does after a push, with the plan remembered for the head, instead of only gating it again. The review SHALL cover the plan of the PR's whole range. When `propose` pushes new commits the run SHALL review and approve once. A run that regenerated pages from their provenance SHALL NOT gate, review or approve the head, whether or not `propose` pushes, so the PR goes to a human.
 
 #### Scenario: Behind PR updated, nothing new to propose
 
@@ -375,9 +380,14 @@ When a run's repair moved the bot PR head, by update-branch or by the regenerati
 - **WHEN** the run's repair moved the head and `propose` pushes new commits
 - **THEN** the pushed head is reviewed and approved once
 
+#### Scenario: Regenerated from provenance
+
+- **WHEN** a run regenerates the conflicting pages from their provenance and a plan is remembered for the old head
+- **THEN** the approvals of the old head are dismissed and the new head is neither gated, reviewed nor approved
+
 ### Requirement: Other heads are not reviewed again
 
-A run that moved no head and pushes nothing SHALL only gate the head again, without a review, when the controller holds the plan behind it. A reconcile PR SHALL NOT be reviewed or approved, repaired or not. A repaired head whose plan the controller does not hold SHALL NOT be gated, reviewed or approved.
+A run that moved no head and pushes nothing SHALL only gate the head again, without a review, when the controller holds the plan behind it. A reconcile PR SHALL NOT be reviewed or approved, repaired or not. A repaired head whose plan the controller does not hold, or whose pages were regenerated from their provenance, SHALL NOT be gated, reviewed or approved.
 
 #### Scenario: No repair and no new commits
 

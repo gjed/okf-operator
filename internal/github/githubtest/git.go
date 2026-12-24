@@ -385,6 +385,18 @@ func (f *Fake) SetMergeStates(repo string, n int, states ...string) {
 	}
 }
 
+// SetPullBody replaces the body of pull request number n of repo, for one
+// added with AddPullRequest or opened through the API.
+func (f *Fake) SetPullBody(repo string, n int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.gitRepo(repo).pulls {
+		if p.Number == n {
+			p.Body = body
+		}
+	}
+}
+
 func (f *Fake) nextPull() int {
 	f.pullSeq++
 	return f.pullSeq

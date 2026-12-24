@@ -2,6 +2,7 @@ package propose
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/gjed/okf-operator/internal/plan"
+	"github.com/gjed/okf-operator/internal/reconcile"
 	"github.com/gjed/okf-operator/internal/write"
 )
 
@@ -76,10 +78,15 @@ func (c *conflictFixture) regenerate(t *testing.T, result, content string) Regen
 			results = append(results, write.PageResult{Path: p, Result: result, Attempts: 1})
 		}
 		sub := &plan.Plan{Version: plan.Version, Source: testSource, Bundle: testBundle, From: from, To: to, Pages: pages}
-		full := *sub
+		full := new(*sub)
 		full.Pages = append([]plan.Page{{Path: "docs/b.md", State: plan.StateUpdate, Type: "concept"}}, pages...)
+		if from == "" {
+			sub.Version, sub.From, full = plan.ReconcileVersion, to, nil
+			sub.Reconcile = &plan.Reconcile{}
+			from = to
+		}
 		return &Regenerated{
-			Plan: sub, Full: &full, Dir: c.dir,
+			Plan: sub, Full: full, Dir: c.dir,
 			Report: &write.Report{Version: write.Version, Source: testSource, Bundle: testBundle, From: from, To: to, Pages: results},
 		}, nil
 	}
@@ -168,28 +175,116 @@ func TestRepairKeepsDefaultPageWhenWriteDoesNotChangeIt(t *testing.T) {
 	}
 }
 
-// A dirty PR with no page changed on both sides is merged as it is: no model.
+// A dirty PR with no page changed on both sides is merged as it is: no model,
+// and no source range is needed.
 func TestRepairWithoutConflictingPages(t *testing.T) {
-	f := newFixture(t)
-	pull := f.botPR(t, twoRanges(), map[string]string{"docs/b.md": botB}, "dirty")
-	f.fake.SetFile(testKB, "main", "docs/c.md", defC)
-	defHead := f.fake.Ref(testKB, "main")
-	got, err := Repair(t.Context(), RepairInput{
-		Knowledge: f.knowledge(t), Source: testSource, Pull: pull, DefBranch: "main", DefHead: defHead,
-		Regenerate: func(context.Context, []string, string, string) (*Regenerated, error) {
-			t.Fatal("regenerate called with no conflicting page")
-			return nil, nil
-		},
-		Logger: slog.New(slog.DiscardHandler),
-	})
-	if err != nil {
-		t.Fatal(err)
+	for name, body := range map[string]string{"usable range": twoRanges(), "no range": "just text"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			pull := f.botPR(t, body, map[string]string{"docs/b.md": botB}, "dirty")
+			f.fake.SetFile(testKB, "main", "docs/c.md", defC)
+			defHead := f.fake.Ref(testKB, "main")
+			got, err := Repair(t.Context(), RepairInput{
+				Knowledge: f.knowledge(t), Source: testSource, Pull: pull, DefBranch: "main", DefHead: defHead,
+				Regenerate: func(context.Context, []string, string, string) (*Regenerated, error) {
+					t.Fatal("regenerate called with no conflicting page")
+					return nil, nil
+				},
+				Logger: slog.New(slog.DiscardHandler),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Conflicts) != 0 || got.Plan != nil || got.FromProvenance || !slices.Equal(f.fake.Parents(testKB, got.Head), []string{defHead, pull.HeadSHA}) {
+				t.Fatalf("repaired = %+v", got)
+			}
+			if files := f.fake.Files(testKB, got.Head); !mapsEqual(files, with(map[string]string{"docs/b.md": botB, "docs/c.md": defC})) {
+				t.Fatalf("files = %v", files)
+			}
+		})
 	}
-	if len(got.Conflicts) != 0 || got.Plan != nil || !slices.Equal(f.fake.Parents(testKB, got.Head), []string{defHead, pull.HeadSHA}) {
-		t.Fatalf("repaired = %+v", got)
+}
+
+func reconcileRange() string {
+	return markerPrefix + testFrom + ".." + testTo + " -->\n### reconcile acme/api at `2222222`\n\nPages:\n"
+}
+
+// A PR whose range cannot be used is regenerated from provenance at the end of
+// its last range.
+func TestRepairFromProvenance(t *testing.T) {
+	for name, body := range map[string]string{
+		"omitted ranges":           omittedTag + " 2 earlier ranges omitted, see the commit history.\n\n" + marker(testMid, testTo),
+		"reconcile section":        twoRanges() + reconcileRange(),
+		"ranges that do not chain": "x\n\n" + marker(testFrom, testMid) + marker(testTo, testTo),
+		"range without a start":    "x\n\n" + marker("", testTo),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newConflictFixture(t)
+			c.pull.Body = body
+			got, err := c.repair(t, c.regenerate(t, write.ResultRestamped, regenA))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(c.calls) != 1 || c.calls[0].from != "" || c.calls[0].to != testTo {
+				t.Fatalf("regenerate calls = %+v", c.calls)
+			}
+			if got.Plan != nil || !got.FromProvenance {
+				t.Fatalf("repaired = %+v", got)
+			}
+			if files := c.fake.Files(testKB, got.Head); files["docs/a.md"] != regenA {
+				t.Errorf("the restamped page was not committed: %q", files["docs/a.md"])
+			}
+			msg := c.fake.Message(testKB, got.Head)
+			if !strings.Contains(msg, "from their provenance at "+short(testTo)) || strings.Contains(msg, "..") {
+				t.Errorf("message = %q", msg)
+			}
+			after := c.fake.PullRequests(testKB)[0].Body
+			note := strings.TrimPrefix(after, strings.TrimRight(body, "\n"))
+			if !strings.Contains(note, "regenerated from their provenance at `"+short(testTo)+"`") ||
+				!strings.Contains(note, "- restamped: `docs/a.md` (content unchanged, provenance refreshed)") || strings.Contains(note, markerPrefix) {
+				t.Errorf("note = %q", note)
+			}
+			// The note does not change what a later repair reads.
+			f1, t1, err1 := PRRange(body)
+			f2, t2, err2 := PRRange(after)
+			if f1 != f2 || t1 != t2 || (err1 == nil) != (err2 == nil) || lastRangeEnd(after) != testTo {
+				t.Errorf("range after the repair = %s..%s %v, before %s..%s %v", f2, t2, err2, f1, t1, err1)
+			}
+		})
 	}
-	if files := f.fake.Files(testKB, got.Head); !mapsEqual(files, with(map[string]string{"docs/b.md": botB, "docs/c.md": defC})) {
-		t.Fatalf("files = %v", files)
+}
+
+// Pages left out keep the default branch's version and the note says why.
+func TestRepairLeftOutPages(t *testing.T) {
+	for reason, want := range map[string]string{
+		reconcile.SkipCurrent:  "up to date at `" + short(testTo) + "`",
+		reconcile.SkipUnrouted: "no routed source path at `" + short(testTo) + "`",
+		reconcile.SkipAhead:    "already ahead of `" + short(testTo) + "`",
+		LeftOverLimit:          "over the page limit, left to the next reconcile",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			c := newConflictFixture(t)
+			c.pull.Body = twoRanges() + reconcileRange()
+			regen := c.regenerate(t, write.ResultChanged, "")
+			got, err := c.repair(t, func(ctx context.Context, conflicts []string, from, to string) (*Regenerated, error) {
+				rg, err := regen(ctx, conflicts, from, to)
+				rg.Plan.Pages, rg.Report.Pages = nil, nil
+				rg.Left = []LeftPage{{Path: "docs/a.md", Reason: reason}}
+				return rg, err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if files := c.fake.Files(testKB, got.Head); files["docs/a.md"] != humanA {
+				t.Errorf("files = %v", files)
+			}
+			if body := c.fake.PullRequests(testKB)[0].Body; !strings.Contains(body, "- kept: `docs/a.md` ("+want+"; the main version was kept)") {
+				t.Errorf("body:\n%s", body)
+			}
+			if msg := c.fake.Message(testKB, got.Head); msg != regenMsg {
+				t.Errorf("message = %q", msg)
+			}
+		})
 	}
 }
 
@@ -215,15 +310,17 @@ func TestRepairMergesDeletions(t *testing.T) {
 
 // A repair that cannot proceed writes nothing.
 func TestRepairRefusals(t *testing.T) {
-	reconcile := markerPrefix + testFrom + ".." + testTo + " -->\n### reconcile acme/api at `2222222`\n\nPages:\n"
 	tests := []struct {
 		name, body, want string
 		regen            func(c *conflictFixture, t *testing.T) RegenerateFunc
 	}{
-		{"omitted ranges", omittedTag + " 2 earlier ranges omitted, see the commit history.\n\n" + marker(testMid, testTo), "omitted earlier ranges", nil},
-		{"reconcile section", twoRanges() + reconcile, "reconcile section", nil},
-		{"ranges that do not chain", "x\n\n" + marker(testFrom, testMid) + marker(testTo, testTo), "do not chain", nil},
 		{"no range", "just text", "no source range", nil},
+		{"only an omitted note", omittedTag + " 2 earlier ranges omitted, see the commit history.\n", "no source range", nil},
+		{"regeneration fails", twoRanges(), "no such commit", func(*conflictFixture, *testing.T) RegenerateFunc {
+			return func(context.Context, []string, string, string) (*Regenerated, error) {
+				return nil, errors.New("no such commit")
+			}
+		}},
 		{"conflicting path that is not a page", twoRanges(), "the regeneration plan has pages [docs/zzz.md]", func(c *conflictFixture, t *testing.T) RegenerateFunc {
 			return func(ctx context.Context, conflicts []string, from, to string) (*Regenerated, error) {
 				rg, err := c.regenerate(t, write.ResultChanged, regenA)(ctx, conflicts, from, to)
