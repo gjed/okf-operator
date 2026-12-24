@@ -164,7 +164,7 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 | `lastError`                | The redacted error of the last run, empty after a success                                                                     |
 | `lastReconcileTime`        | When the last successful reconcile run, or its last batch, started                                                            |
 | `lastReconcileAttemptTime` | When the last reconcile run or batch, successful or not, finished                                                             |
-| `reconcileProgress`        | Between [batches](#batches) only: the `commit` they run at, the page they got to (`after`) and `pagesLeft`                    |
+| `reconcileProgress`        | Between [batches](#batches) only: their repos, the `commit` they run at, the page they got to (`after`) and `pagesLeft`       |
 | `droppedPages`             | Path and drop reason of the pages runs left as they were, see below                                                           |
 
 `lastCursor` is informational: every run reads the cursor from `kb-state`. Every run also records a `RunSucceeded` or `RunFailed` event on the `Source`.
@@ -216,7 +216,8 @@ A reconcile with more than `maxPages` stale `update` and `create` pages runs in 
 - After the last of several batches the next run, a `plan`, follows one second later: it picks up commits merged in the meantime.
 - A page a batch drops is not tried again by the later batches of the same reconcile.
 - Deletion candidates are listed by the first batch only. If it changes no page, they appear in its log and not in the PR.
-- A batch that fails clears `reconcileProgress` and backs off like any failed reconcile, see step 6 of [A run](#a-run). The retry starts at the source HEAD and the first page; pages already on the bot branch are current and are not sent again. This also covers a recorded commit that no longer exists and a `Source` whose `repository` was edited. A missing `KnowledgeBase` is not a failed batch.
+- A batch that fails clears `reconcileProgress` and backs off like any failed reconcile, see step 6 of [A run](#a-run). The retry starts at the source HEAD and the first page; pages already on the bot branch are current and are not sent again. This also covers a recorded commit that no longer exists. A missing `KnowledgeBase` is not a failed batch.
+- `reconcileProgress` names the source and knowledge repos it belongs to. When `spec.repository`, `spec.knowledgeBaseRef` or the `KnowledgeBase`'s `repository` changes one of them between batches, the next batch starts again at the source HEAD and the first page, still 5 minutes after the previous one.
 - The bot PR collects one reconcile section per batch. If it conflicts with the default branch, the [repair](state.md#repairing-a-bot-pr) refuses it and every following batch fails until you resolve or close the PR ([issue 88](https://github.com/gjed/okf-operator/issues/88)).
 
 `reconcileProgress` needs the `Source` CRD of this release, see [Install](#install). An older CRD silently removes it: every batch then starts at the first page, where finished pages are not sent again, but pages that are always dropped are retried each time and can keep the reconcile from getting further, the 5 minutes are not enforced, and `plan` runs can come between batches. The cursor does not pass a left-out page through a batch, but such a `plan` run can move it; the next scheduled reconcile picks the page up by its provenance. Apply the CRDs.

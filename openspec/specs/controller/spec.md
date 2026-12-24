@@ -432,12 +432,17 @@ While `Ready` has reason `ReconcileRequired`, a reconcile SHALL run at once if n
 
 ### Requirement: Spaced reconcile batches
 
-Batches of one reconcile SHALL start at least 5 minutes after the previous one finished. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
+Batches of one reconcile SHALL start at least 5 minutes after the previous one finished. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. Progress of another source or knowledge repo SHALL NOT be continued. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
 
 #### Scenario: Earlier failure
 
 - **WHEN** `Reconciled` is `False` and a partial batch succeeds
 - **THEN** the next batch runs when it is due
+
+#### Scenario: Repos changed between batches
+
+- **WHEN** the source repo or the knowledge repo of a `Source` changes after a partial batch
+- **THEN** the next batch starts at the source HEAD and the first page, when it is due
 
 #### Scenario: Failed batch
 

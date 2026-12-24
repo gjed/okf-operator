@@ -228,14 +228,23 @@ spec:
                     description: Commit is the source commit every batch reconciles
                       at.
                     type: string
+                  knowledgeRepository:
+                    type: string
                   pagesLeft:
                     description: PagesLeft counts the pages left for later batches.
                     format: int32
                     type: integer
+                  repository:
+                    description: |-
+                      Repository and KnowledgeRepository are the source and knowledge repos
+                      the batches run for. A reconcile whose repos changed starts again.
+                    type: string
                 required:
                 - after
                 - commit
+                - knowledgeRepository
                 - pagesLeft
+                - repository
                 type: object
             type: object
         required:

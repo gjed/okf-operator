@@ -670,7 +670,7 @@ func batch(after, through string, dropped ...string) Outcome {
 		out.Dropped = append(out.Dropped, v1alpha1.DroppedPage{Path: d, Reason: "over_budget"})
 	}
 	if through != "" {
-		out.Progress = &v1alpha1.ReconcileProgress{Commit: strings.Repeat("c", 40), After: through, PagesLeft: 2}
+		out.Progress = &v1alpha1.ReconcileProgress{Repository: "acme/api", KnowledgeRepository: "acme/kb", Commit: strings.Repeat("c", 40), After: through, PagesLeft: 2}
 	}
 	return out
 }
@@ -701,7 +701,7 @@ func TestReconcileInBatches(t *testing.T) {
 			// With the schedule disabled only recorded progress starts a run.
 			if every != nil {
 				s := getSource(t, r, "api")
-				s.Status.ReconcileProgress = &v1alpha1.ReconcileProgress{Commit: strings.Repeat("c", 40)}
+				s.Status.ReconcileProgress = &v1alpha1.ReconcileProgress{Repository: "acme/api", KnowledgeRepository: "acme/kb", Commit: strings.Repeat("c", 40)}
 				if err := c.Status().Update(context.Background(), s); err != nil {
 					t.Fatal(err)
 				}
@@ -775,5 +775,37 @@ func TestFailedBatchClearsProgress(t *testing.T) {
 	}
 	if m, _ = runAt(t, r, &p.fakePipeline, at.Add(time.Minute)); m != v1alpha1.ModePlan {
 		t.Fatalf("run after a failed batch = %s, want plan", m)
+	}
+}
+
+// Progress of another source or knowledge repo is not continued: the next
+// batch starts again at HEAD and the first page.
+func TestReconcileRestartsWhenItsReposChange(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	for name, change := range map[string]func(*v1alpha1.Source, *v1alpha1.KnowledgeBase){
+		"source repo":    func(s *v1alpha1.Source, _ *v1alpha1.KnowledgeBase) { s.Spec.Repository = "acme/fork" },
+		"knowledge repo": func(_ *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) { kb.Spec.Repository = "acme/other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newBatchPipeline(batch("", "c"), batch("", ""))
+			kb := knowledgeBase("kb", "acme/kb")
+			c := newClient(t, kb, newSource("api", "acme/api", "kb", now.Add(-8*24*time.Hour)))
+			r, _, _ := newReconciler(c, p, now)
+			runAt(t, r, &p.fakePipeline, now)
+
+			src := getSource(t, r, "api")
+			change(src, kb)
+			if err := c.Update(context.Background(), src); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Update(context.Background(), kb); err != nil {
+				t.Fatal(err)
+			}
+
+			m, _ := runAt(t, r, &p.fakePipeline, now.Add(batchInterval))
+			if got := p.jobs[len(p.jobs)-1].Source.Status.ReconcileProgress; m != v1alpha1.ModeReconcile || got == nil || got.Commit != "" || got.After != "" {
+				t.Fatalf("run = %s, progress of the job = %+v", m, got)
+			}
+		})
 	}
 }
