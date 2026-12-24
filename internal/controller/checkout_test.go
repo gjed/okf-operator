@@ -123,3 +123,36 @@ func TestTarballCheckoutFollowsRedirect(t *testing.T) {
 		t.Fatal("want an error for a missing archive")
 	}
 }
+
+func TestTarballCheckoutRedirectDropsTokenAcrossOrigins(t *testing.T) {
+	sha := strings.Repeat("d", 40)
+	archive := tarball(t, goodArchive...)
+	var downloadAuth []string
+	download := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloadAuth = append(downloadAuth, r.Header.Get("Authorization"))
+		_, _ = w.Write(archive)
+	}))
+	t.Cleanup(download.Close)
+	var apiAuth string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/acme/kb/tarball/"+sha, func(w http.ResponseWriter, r *http.Request) {
+		apiAuth = r.Header.Get("Authorization")
+		http.Redirect(w, r, download.URL+"/legacy.tar.gz", http.StatusFound)
+	})
+	api := httptest.NewServer(mux)
+	t.Cleanup(api.Close)
+
+	dir := t.TempDir()
+	if err := (TarballCheckout{}).Checkout(context.Background(), tokenClients(t, api.URL+"/"), "acme/kb", sha, dir); err != nil {
+		t.Fatal(err)
+	}
+	if apiAuth != "Bearer ghp_test0123456789" {
+		t.Fatalf("API request auth = %q", apiAuth)
+	}
+	if len(downloadAuth) != 1 || downloadAuth[0] != "" {
+		t.Fatalf("download request auth = %q, want one request without it", downloadAuth)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".kb", "routing.yaml")); err != nil {
+		t.Fatal(err)
+	}
+}
