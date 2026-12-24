@@ -32,6 +32,10 @@ const (
 	DefaultReconcileInterval = 7 * 24 * time.Hour
 	// DefaultBusyRequeue is how soon a Source whose knowledge repo is busy is retried.
 	DefaultBusyRequeue = 15 * time.Second
+	// maxReconcileBackoff caps the wait before a failed reconcile is retried.
+	maxReconcileBackoff = 24 * time.Hour
+	// minRetryDelay is the requeue delay for a retry that is already due.
+	minRetryDelay = time.Second
 )
 
 // SourceReconciler runs Sources. Runs of Sources that share a knowledge repo
@@ -89,27 +93,62 @@ func reconcileBase(s *v1alpha1.Source) time.Time {
 	return s.CreationTimestamp.Time
 }
 
-// mode picks reconcile when the reconcile interval has passed, else plan.
+func requeueInterval(s *v1alpha1.Source) time.Duration {
+	if d := duration(s.Spec.RequeueInterval, DefaultRequeueInterval); d > 0 {
+		return d
+	}
+	return DefaultRequeueInterval
+}
+
+// reconcileFailed reports whether the last reconcile run failed.
+func reconcileFailed(s *v1alpha1.Source) bool {
+	return apimeta.IsStatusConditionFalse(s.Status.Conditions, v1alpha1.ConditionReconciled)
+}
+
+// retryAt is when the failed reconcile that was due at due may run again. It
+// waits as long as the reconcile was overdue when the last attempt finished, so
+// the wait roughly doubles each time, between the requeue interval and
+// maxReconcileBackoff.
+func retryAt(s *v1alpha1.Source, due time.Time) time.Time {
+	if s.Status.LastReconcileAttemptTime == nil {
+		return due
+	}
+	at := s.Status.LastReconcileAttemptTime.Time
+	return at.Add(min(max(at.Sub(due), requeueInterval(s)), maxReconcileBackoff))
+}
+
+// mode picks reconcile when one is due, else plan. A failed reconcile is
+// followed by a plan run and retried at retryAt.
 func mode(s *v1alpha1.Source, now time.Time) string {
 	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
-	if every > 0 && !now.Before(reconcileBase(s).Add(every)) {
-		return v1alpha1.ModeReconcile
+	due := reconcileBase(s).Add(every)
+	if every <= 0 || now.Before(due) {
+		return v1alpha1.ModePlan
 	}
-	return v1alpha1.ModePlan
+	if reconcileFailed(s) && (s.Status.LastRunMode == v1alpha1.ModeReconcile || now.Before(retryAt(s, due))) {
+		return v1alpha1.ModePlan
+	}
+	return v1alpha1.ModeReconcile
 }
 
 // next is the requeue delay: the requeue interval, or less when the next
-// reconcile run is due sooner. A due reconcile that failed is retried at
-// the requeue interval.
+// reconcile run or the retry of a failed one is due sooner. A retry that is
+// already due gets minRetryDelay.
 func next(s *v1alpha1.Source, now time.Time) time.Duration {
-	d := duration(s.Spec.RequeueInterval, DefaultRequeueInterval)
-	if d <= 0 {
-		d = DefaultRequeueInterval
+	d := requeueInterval(s)
+	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
+	if every <= 0 {
+		return d
 	}
-	if every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval); every > 0 {
-		if until := reconcileBase(s).Add(every).Sub(now); until > 0 && until < d {
-			d = until
-		}
+	at := reconcileBase(s).Add(every)
+	var until time.Duration
+	if reconcileFailed(s) {
+		until = max(retryAt(s, at).Sub(now), minRetryDelay)
+	} else {
+		until = at.Sub(now)
+	}
+	if until > 0 && until < d {
+		return until
 	}
 	return d
 }
@@ -132,7 +171,8 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 		runErr := &RunError{Stage: StageKnowledgeBase, Msg: fmt.Sprintf("KnowledgeBase %s not found", kbKey.Name)}
-		return ctrl.Result{RequeueAfter: next(src, now)}, r.finish(ctx, src, v1alpha1.ModePlan, now, Outcome{}, runErr)
+		// Not next: a due retry cannot run without the KnowledgeBase.
+		return ctrl.Result{RequeueAfter: requeueInterval(src)}, r.finish(ctx, src, v1alpha1.ModePlan, now, Outcome{}, runErr)
 	}
 
 	lockKey := strings.ToLower(kb.Spec.Repository)
@@ -242,6 +282,11 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 			}
 		}
 		apimeta.SetStatusCondition(&st.Conditions, cond)
+		if m == v1alpha1.ModeReconcile {
+			st.LastReconcileAttemptTime = &end
+			cond.Type = v1alpha1.ConditionReconciled
+			apimeta.SetStatusCondition(&st.Conditions, cond)
+		}
 		if err := r.Client.Status().Update(ctx, cur); err != nil {
 			return err
 		}

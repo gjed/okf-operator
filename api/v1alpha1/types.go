@@ -112,8 +112,13 @@ const (
 	ModeReconcile = "reconcile"
 )
 
-// ConditionReady is True after a successful run and False after a failed one.
-const ConditionReady = "Ready"
+const (
+	// ConditionReady is True after a successful run and False after a failed one.
+	ConditionReady = "Ready"
+	// ConditionReconciled is the result of the last reconcile run; plan runs
+	// leave it unchanged.
+	ConditionReconciled = "Reconciled"
+)
 
 // SourceStatus is what the last runs did. The cursor itself lives on the
 // knowledge repo's kb-state branch; LastCursor is informational.
@@ -143,6 +148,10 @@ type SourceStatus struct {
 	// LastReconcileTime is when the last successful reconcile run finished.
 	// +optional
 	LastReconcileTime *metav1.Time `json:"lastReconcileTime,omitempty"`
+	// LastReconcileAttemptTime is when the last reconcile run, successful or
+	// not, finished. The retry of a failed one is counted from it.
+	// +optional
+	LastReconcileAttemptTime *metav1.Time `json:"lastReconcileAttemptTime,omitempty"`
 }
 
 // Source is one source repository the controller keeps a knowledge base in

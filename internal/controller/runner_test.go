@@ -251,8 +251,13 @@ func TestSecretsNeverLeak(t *testing.T) {
 	if !strings.Contains(string(status1), "REDACTED") {
 		t.Fatalf("run 1 did not fail with an echoed token: %s", status1)
 	}
-	// Run 2 fails at the model with the model key in the error.
+	// Run 2 fails at the model with the model key in the error. It is the
+	// retry of run 1, past the longest backoff: a plan run goes first.
 	delete(fake.FailStatus, "GET /repos/acme/kb/pulls")
+	r.Now = func() time.Time { return time.Now().Add(25 * time.Hour) }
+	if _, err := r.Reconcile(context.Background(), request("api")); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.Reconcile(context.Background(), request("api")); err != nil {
 		t.Fatal(err)
 	}

@@ -172,6 +172,12 @@ spec:
                 required:
                 - number
                 type: object
+              lastReconcileAttemptTime:
+                description: |-
+                  LastReconcileAttemptTime is when the last reconcile run, successful or
+                  not, finished. The retry of a failed one is counted from it.
+                format: date-time
+                type: string
               lastReconcileTime:
                 description: LastReconcileTime is when the last successful reconcile
                   run finished.
