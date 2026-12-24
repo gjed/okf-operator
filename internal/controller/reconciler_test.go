@@ -228,6 +228,40 @@ func TestDueRetryRunsPlanFirst(t *testing.T) {
 	}
 }
 
+// A failed reconcile that a longer interval makes not due must not spin.
+func TestRaisedIntervalAfterFailedReconcile(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	fail := true
+	p := failingReconcile(&fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	runAt(t, r, p, now)
+	src := getSource(t, r, "api")
+	src.Spec.ReconcileInterval = &metav1.Duration{Duration: 720 * time.Hour}
+	if err := r.Client.Update(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if m, after := runAt(t, r, p, now.Add(2*time.Hour)); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+		t.Fatalf("run = %s, requeue %v, want plan at the requeue interval", m, after)
+	}
+}
+
+// An old CRD drops the attempt time: no backoff, but no spinning either.
+func TestFailedReconcileWithoutAttemptTime(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	fail := true
+	p := failingReconcile(&fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	runAt(t, r, p, now)
+	src := getSource(t, r, "api")
+	src.Status.LastReconcileAttemptTime = nil
+	if err := r.Client.Status().Update(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	if m, after := runAt(t, r, p, now.Add(time.Hour)); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+		t.Fatalf("run = %s, requeue %v, want plan at the requeue interval", m, after)
+	}
+}
+
 // A due retry must not spin while the KnowledgeBase is missing.
 func TestDueRetryWithoutKnowledgeBase(t *testing.T) {
 	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
