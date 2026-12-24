@@ -184,12 +184,25 @@ func Agree(p *plan.Plan, rep *write.Report) error {
 // Run proposes the pages rep marks changed, created or restamped and advances the cursor. All
 // reads happen before the first write, and the cursor moves last. A reconcile
 // plan always takes the PR flow: its pages are not tied to the cursor range.
+// A partial reconcile plan, one with pages left, never moves the cursor.
 func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result, error) {
 	if err := Agree(p, rep); err != nil {
 		return nil, err
 	}
 	reconcile := p.Reconcile != nil
+	partial := reconcile && p.Reconcile.PagesLeft > 0
 	res := &Result{Version: Version, Source: p.Source, Bundle: p.Bundle, From: p.From, To: p.To, Action: ActionNone}
+	// advance moves the cursor to p.To unless pages are left.
+	advance := func() error {
+		if partial {
+			return nil
+		}
+		if err := d.Cursor.Advance(ctx, p.Source, p.From, p.To, p.Initial); err != nil {
+			return err
+		}
+		res.CursorAdvanced = p.Initial || p.From != p.To
+		return nil
+	}
 	if !reconcile && !p.Initial && p.From == p.To {
 		d.Logger.InfoContext(ctx, "empty range: nothing to propose", "source", p.Source)
 		record(ctx, res, 0)
@@ -246,11 +259,14 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 	}
 
 	if len(files) == 0 {
-		if err := d.Cursor.Advance(ctx, p.Source, p.From, p.To, p.Initial); err != nil {
+		if err := advance(); err != nil {
 			return nil, err
 		}
-		res.CursorAdvanced = p.Initial || p.From != p.To
-		d.Logger.InfoContext(ctx, "no page changed: cursor advanced without a PR", "source", p.Source, "to", p.To)
+		if partial {
+			d.Logger.InfoContext(ctx, "no page changed: pages left, cursor kept", "source", p.Source, "to", p.To, "pages_left", p.Reconcile.PagesLeft)
+		} else {
+			d.Logger.InfoContext(ctx, "no page changed: cursor advanced without a PR", "source", p.Source, "to", p.To)
+		}
 		record(ctx, res, 0)
 		return res, nil
 	}
@@ -288,11 +304,10 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 	res.PR = &PR{Number: pull.Number, URL: pull.URL}
 	d.Logger.InfoContext(ctx, "knowledge PR "+res.Action, "source", p.Source, "pr", pull.Number, "commit", commit, "pages", len(files))
 
-	if err := d.Cursor.Advance(ctx, p.Source, p.From, p.To, p.Initial); err != nil {
+	if err := advance(); err != nil {
 		record(ctx, res, len(files))
 		return nil, err
 	}
-	res.CursorAdvanced = p.Initial || p.From != p.To
 	record(ctx, res, len(files))
 	return res, nil
 }
