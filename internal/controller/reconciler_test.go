@@ -581,7 +581,8 @@ func TestRecoveryBackoff(t *testing.T) {
 	}
 }
 
-// A divergence after an earlier failed reconcile is recovered at once.
+// A divergence after an earlier failed reconcile is recovered as soon as
+// batchInterval allows, without its backoff.
 func TestRecoveryIgnoresAttemptsBeforeTheFailure(t *testing.T) {
 	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
 	planErr, fail := error(nil), true
@@ -590,10 +591,10 @@ func TestRecoveryIgnoresAttemptsBeforeTheFailure(t *testing.T) {
 	runAt(t, r, p, now)
 	runAt(t, r, p, now.Add(time.Minute)) // plan succeeds: Ready is True
 	planErr = plan.ErrDiverged
-	if _, after := runAt(t, r, p, now.Add(2*time.Minute)); after != minRetryDelay {
-		t.Fatalf("requeue = %v, want %v", after, minRetryDelay)
+	if _, after := runAt(t, r, p, now.Add(2*time.Minute)); after != batchInterval-2*time.Minute {
+		t.Fatalf("requeue = %v, want %v", after, batchInterval-2*time.Minute)
 	}
-	if m, _ := runAt(t, r, p, now.Add(3*time.Minute)); m != v1alpha1.ModeReconcile {
+	if m, _ := runAt(t, r, p, now.Add(batchInterval)); m != v1alpha1.ModeReconcile {
 		t.Fatalf("run = %s, want reconcile", m)
 	}
 }
@@ -807,5 +808,32 @@ func TestReconcileRestartsWhenItsReposChange(t *testing.T) {
 				t.Fatalf("run = %s, progress of the job = %+v", m, got)
 			}
 		})
+	}
+}
+
+// A plan run that asks for a reconcile right after one does not start it
+// before the next batch would be due.
+func TestRecoveryRightAfterAReconcileIsSpaced(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	p := newBatchPipeline(batch("", ""))
+	run := p.run
+	p.run = func(ctx context.Context, job Job) (Outcome, error) {
+		if job.Mode == v1alpha1.ModePlan {
+			return Outcome{}, &RunError{Stage: StageWrite, Msg: "too many pages", ReconcileRequired: true}
+		}
+		return run(ctx, job)
+	}
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-8*24*time.Hour))), p, now)
+	runAt(t, r, &p.fakePipeline, now)
+
+	m, after := runAt(t, r, &p.fakePipeline, now.Add(time.Second))
+	if m != v1alpha1.ModePlan || after != batchInterval-time.Second {
+		t.Fatalf("run after the reconcile = %s, requeue %v", m, after)
+	}
+	if m, _ = runAt(t, r, &p.fakePipeline, now.Add(2*time.Minute)); m != v1alpha1.ModePlan {
+		t.Fatalf("webhook before it is due = %s", m)
+	}
+	if m, _ = runAt(t, r, &p.fakePipeline, now.Add(batchInterval)); m != v1alpha1.ModeReconcile {
+		t.Fatalf("run when due = %s", m)
 	}
 }

@@ -212,7 +212,7 @@ A reconcile with more than `maxPages` stale `update` and `create` pages runs in 
 
 - Every batch reconciles the same source commit. The cursor stays where it is until the last batch, which moves it to that commit after its PR update succeeded. No `plan` runs in between.
 - A batch that leaves pages is a successful run: `Ready` is `True` and its message says how many pages are left. `Reconciled` and `lastReconcileTime` change with the last batch only.
-- Batches start at least 5 minutes apart, so one `Source` runs at most 12 an hour. A webhook or a restart before that runs nothing. The interval is fixed.
+- Batches start at least 5 minutes apart, so one `Source` runs at most 12 an hour. A webhook or a restart before that runs nothing. The interval is fixed. A reconcile that a `plan` run [asks for](#recovery) also waits until 5 minutes after the last reconcile run; `plan` runs are not spaced.
 - After the last of several batches the next run, a `plan`, follows one second later: it picks up commits merged in the meantime.
 - A page a batch drops is not tried again by the later batches of the same reconcile.
 - Deletion candidates are listed by the first batch only. If it changes no page, they appear in its log and not in the PR.
@@ -224,7 +224,7 @@ A reconcile with more than `maxPages` stale `update` and `create` pages runs in 
 
 ### Recovery
 
-A `plan` run that fails because the cursor diverged from the source history (a force-push or history rewrite), because the range lists 300 or more files or because it affects more than `maxPages` pages can only be continued by `reconcile`. It sets `Ready` to `False` with reason `ReconcileRequired`, and the next run, one second later, is a `reconcile`, whatever `reconcileInterval` says. A successful one is like any other: it re-anchors the cursor, sets `lastReconcileTime`, from which the next scheduled reconcile counts, and the run after it is a `plan`. Its PR goes to a human.
+A `plan` run that fails because the cursor diverged from the source history (a force-push or history rewrite), because the range lists 300 or more files or because it affects more than `maxPages` pages can only be continued by `reconcile`. It sets `Ready` to `False` with reason `ReconcileRequired`, and the next run, one second later, is a `reconcile`, whatever `reconcileInterval` says. If the last reconcile run finished less than 5 minutes ago, it waits until then. A successful one is like any other: it re-anchors the cursor, sets `lastReconcileTime`, from which the next scheduled reconcile counts, and the run after it is a `plan`. Its PR goes to a human.
 
 - A recovery that fails is followed by a `plan` run and retried with the backoff of step 6, counted from when `Ready` turned `False`: with the default `requeueInterval` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A webhook meanwhile runs `plan`. If `Ready` was already `False` for another reason, the waits start longer.
 - `reconcileInterval: 0s` disables the schedule and the retries of scheduled reconciles, not recovery, which is the only way out of a diverged cursor.

@@ -41,8 +41,9 @@ const (
 	// reasonReconcileRequired is the Ready reason of a plan run that only a
 	// reconcile run can get past.
 	reasonReconcileRequired = "ReconcileRequired"
-	// batchInterval is the time between two batches of a reconcile, which
-	// bounds the model bill of a Source.
+	// batchInterval is the time between two batches of a reconcile, and between
+	// one and a reconcile that plan asks for, which bounds the model bill of a
+	// Source's reconciles. plan runs are not spaced.
 	//
 	// SIMPLIFIED: fixed, at most 12 batches an hour per Source. Upgrade path:
 	// a field in KnowledgeBase spec.limits.
@@ -130,8 +131,9 @@ func retryAt(s *v1alpha1.Source, due time.Time) time.Time {
 
 // recoveryAt is when the reconcile that the last plan run asked for may run,
 // and false when it asked for none. The reconcile is due since Ready turned
-// False, which does not move while runs keep failing: it runs at once unless
-// one was attempted since, and then backs off like a scheduled one.
+// False, which does not move while runs keep failing: it runs at once, though
+// not within batchInterval of the last reconcile run, unless one was attempted
+// since, and then backs off like a scheduled one.
 func recoveryAt(s *v1alpha1.Source) (time.Time, bool) {
 	ready := apimeta.FindStatusCondition(s.Status.Conditions, v1alpha1.ConditionReady)
 	if ready == nil || ready.Reason != reasonReconcileRequired {
@@ -139,6 +141,10 @@ func recoveryAt(s *v1alpha1.Source) (time.Time, bool) {
 	}
 	since := ready.LastTransitionTime.Time
 	if at := s.Status.LastReconcileAttemptTime; at != nil && at.Time.Before(since) {
+		// Its first batch is spaced from the last one, as batches are.
+		if spaced := at.Add(batchInterval); spaced.After(since) {
+			return spaced, true
+		}
 		return since, true
 	}
 	return retryAt(s, since), true
