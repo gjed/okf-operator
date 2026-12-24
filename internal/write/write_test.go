@@ -4,6 +4,7 @@ import (
 	"bytes"
 
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -260,12 +261,72 @@ func TestRunMaxPagesExceededMakesNoCall(t *testing.T) {
 func TestRunPageOverTokenBudgetMakesNoCall(t *testing.T) {
 	e := newEnv(t)
 	snap := tree(t, e.kb)
-	_, err := e.run(testPlan(updatePage(alphaPath, "src/a.go")), maxTokens(50))
-	if err == nil || !strings.Contains(err.Error(), alphaPath) || !strings.Contains(err.Error(), "--max-tokens-per-page") {
-		t.Fatalf("err = %v, want a token budget error naming the page", err)
+	var logs bytes.Buffer
+	rep, err := e.run(testPlan(updatePage(alphaPath, "src/a.go")), maxTokens(50),
+		func(d *Deps) { d.Logger = slog.New(slog.NewTextHandler(&logs, nil)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pg := rep.Pages[0]; pg.Result != ResultDropped || pg.Reason != ReasonOverBudget || pg.Attempts != 0 || pg.Tokens != (Tokens{}) {
+		t.Errorf("page = %+v", pg)
+	}
+	for _, want := range []string{"level=WARN", "page=" + alphaPath, "estimated_tokens=", "max_tokens_per_page=50"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, logs.String())
+		}
 	}
 	e.requireNoModelCall()
 	requireSameTree(t, snap, tree(t, e.kb))
+}
+
+// An over-budget page is dropped and left byte for byte as it was; the pages
+// that fit are processed.
+func TestRunOverBudgetPageAmongPagesThatFit(t *testing.T) {
+	huge := strings.Repeat("A long line of the page.\n", 2500)
+	cases := map[string]func(e *env) (p *plan.Plan, big string){
+		"update": func(e *env) (*plan.Plan, string) {
+			writeFile(t, e.kb, betaPath, betaPage+huge)
+			return testPlan(updatePage(alphaPath, "src/a.go"), updatePage(betaPath, "src/b.go")), betaPath
+		},
+		"create": func(e *env) (*plan.Plan, string) {
+			writeFile(t, e.kb, ".kb/templates/runbook.md", "---\ntype: runbook\n---\n"+huge)
+			return testPlan(updatePage(alphaPath, "src/a.go"), createPage("product/new.md", "runbook", "src/b.go")), "product/new.md"
+		},
+		"files evidence": func(e *env) (*plan.Plan, string) {
+			e.gh.SetFile(testSource, "main", "docs/a.md", "Alpha guide.\n")
+			e.gh.SetFile(testSource, "main", "docs/b.md", huge)
+			p := reconcilePlan(testPlan(updatePage(alphaPath, "docs/a.md"), updatePage(betaPath, "docs/b.md")),
+				filesEntry(alphaPath), filesEntry(betaPath))
+			p.To = e.gh.Ref(testSource, "main")
+			return p, betaPath
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			p, big := setup(e)
+			snap := tree(t, e.kb)
+			e.llm.push(respond(alphaNew))
+			rep, err := e.run(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			results := map[string]PageResult{}
+			for _, pg := range rep.Pages {
+				results[pg.Path] = pg
+			}
+			if got := results[big]; got.Result != ResultDropped || got.Reason != ReasonOverBudget || got.Attempts != 0 {
+				t.Errorf("over-budget page = %+v", got)
+			}
+			if got := results[alphaPath]; got.Result != ResultChanged {
+				t.Errorf("page that fits = %+v", got)
+			}
+			if n := len(e.llm.requests()); n != 1 {
+				t.Errorf("model requests = %d, want 1", n)
+			}
+			requireSameTree(t, snap, tree(t, e.kb), alphaPath)
+		})
+	}
 }
 
 // The page budget covers every attempt. With the budget set to exactly the
@@ -655,15 +716,19 @@ func TestRunRetryPromptKeepsSourceBlock(t *testing.T) {
 }
 
 // The preflight is estimate(system + page prompt) + estimate(page), so a page
-// that fits only without the system prompt is rejected.
+// that fits only without the system prompt is dropped.
 func TestRunBudgetCountsSystemPrompt(t *testing.T) {
 	p := testPlan(updatePage(alphaPath, "src/a.go"))
 	budget := estimate(probePrompt(t, p)) + estimate(alphaPage)
 
 	e := newEnv(t)
 	e.llm.push(respond("NO_CHANGE"))
-	if _, err := e.run(p, maxTokens(budget)); err == nil {
-		t.Fatal("a page that fits only without the system prompt was accepted")
+	rep, err := e.run(p, maxTokens(budget))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Pages[0].Reason != ReasonOverBudget {
+		t.Fatalf("a page that fits only without the system prompt was accepted: %+v", rep.Pages[0])
 	}
 	e.requireNoModelCall()
 }

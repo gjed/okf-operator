@@ -46,6 +46,7 @@ const (
 	ReasonTemplateMissing  = "template_missing"
 	ReasonPageMissing      = "page_missing"
 	ReasonFileUnavailable  = "file_unavailable"
+	ReasonOverBudget       = "over_budget"
 )
 
 // NoChange is the reply that tells write the page is still accurate.
@@ -306,7 +307,7 @@ func Run(ctx context.Context, p *plan.Plan, d Deps) (*Report, error) {
 	if err := fetchSource(ctx, p, jobs, d); err != nil {
 		return nil, err
 	}
-	if err := prepare(jobs, kb, d.MaxTokensPerPage); err != nil {
+	if err := prepare(ctx, jobs, kb, d); err != nil {
 		return nil, err
 	}
 	if err := fetchGaps(ctx, p, jobs, d); err != nil {
@@ -571,10 +572,9 @@ func checkAbsent(root *os.Root, name string) error {
 }
 
 // prepare renders every first-attempt prompt and checks the budget before any
-// model call. Pages with an unavailable patch or file, and creates without a
-// template, are dropped here.
-func prepare(jobs []*job, kb knowledge, maxTokens int) error {
-	var over []string
+// model call. Pages with an unavailable patch or file, creates without a
+// template and pages over the token budget are dropped here.
+func prepare(ctx context.Context, jobs []*job, kb knowledge, d Deps) error {
 	for _, j := range jobs {
 		if _, ok := kb.templates[j.page.Type]; j.create && !ok {
 			j.result.Result, j.result.Reason = ResultDropped, ReasonTemplateMissing
@@ -629,12 +629,11 @@ func prepare(jobs []*job, kb knowledge, maxTokens int) error {
 		if j.prompt, err = render(j.data); err != nil {
 			return err
 		}
-		if estimate(j.system+j.prompt)+estimate(j.reserve()) > maxTokens {
-			over = append(over, j.page.Path)
+		if est := estimate(j.system+j.prompt) + estimate(j.reserve()); est > d.MaxTokensPerPage {
+			j.result.Result, j.result.Reason = ResultDropped, ReasonOverBudget
+			d.Logger.WarnContext(ctx, "page over the token budget: dropped",
+				"page", j.page.Path, "estimated_tokens", est, "max_tokens_per_page", d.MaxTokensPerPage)
 		}
-	}
-	if len(over) > 0 {
-		return fmt.Errorf("pages over --max-tokens-per-page %d: %s: no model call made", maxTokens, strings.Join(over, ", "))
 	}
 	return nil
 }

@@ -98,7 +98,7 @@ okf-operator propose --plan plan.json --report report.json \
   --knowledge-repo acme/kb --knowledge-dir ./kb --knowledge-base "$(git -C kb rev-parse HEAD)"
 ```
 
-A backfill can plan many pages, and pages with evidence `files` carry whole source files, so raise `--max-pages` and `--max-tokens-per-page` as needed; a run over either limit exits 1 before any model call.
+A backfill can plan many pages, and pages with evidence `files` carry whole source files, so raise `--max-pages` and `--max-tokens-per-page` as needed. A run over `--max-pages` exits 1 before any model call. A page over `--max-tokens-per-page` is dropped with `over_budget` and the others are written; see [Budget](write.md#budget).
 
 `propose` then commits the pages, opens or updates the bot PR, and moves the cursor from `from` to `to`; see [Operator state](state.md#re-anchoring).
 
