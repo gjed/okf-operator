@@ -97,6 +97,9 @@ type Source interface {
 	// Files returns the content at ref of each path that is a text file of at
 	// most plan.MaxSourceFileBytes. Other paths are absent from the map.
 	Files(ctx context.Context, repo, ref string, paths []string) (map[string]string, error)
+	// Changes lists the files changed in base..head, with the errors of
+	// plan.SourceDiffer.
+	Changes(ctx context.Context, repo, base, head string) ([]plan.ChangedPath, error)
 }
 
 // Model completes one prompt. *model.Client implements it.
@@ -211,6 +214,7 @@ type job struct {
 	create  bool
 	restamp bool   // an unchanged page has its provenance refreshed (reconcile plans)
 	current []byte // the page on disk; nil for a create
+	gap     gap    // what changed before the plan's range that the page was not shown
 	shown   []byte // current without routed_paths, as the prompt holds it
 	src     *sourceData
 	data    promptData
@@ -305,6 +309,9 @@ func Run(ctx context.Context, p *plan.Plan, d Deps) (*Report, error) {
 	if err := prepare(jobs, kb, d.MaxTokensPerPage); err != nil {
 		return nil, err
 	}
+	if err := fetchGaps(ctx, p, jobs, d); err != nil {
+		return nil, err
+	}
 
 	fields := provenance.Fields{
 		SourceRepo:  p.Source,
@@ -342,10 +349,66 @@ func Run(ctx context.Context, p *plan.Plan, d Deps) (*Report, error) {
 	return rep, nil
 }
 
+// gap is what changed between a page's source_sha and the plan's from, a range
+// this run does not show to the page.
+type gap struct {
+	all   bool // the compare cannot list the files, so any file may have changed
+	paths map[string]bool
+}
+
+func (g gap) has(path string) bool { return g.all || g.paths[path] }
+
+// fetchGaps sets the gap of every page of a version 1 plan that records a
+// routed set at a source_sha other than the plan's from, which is left behind
+// when a run drops the page. It makes one compare call per distinct source_sha.
+func fetchGaps(ctx context.Context, p *plan.Plan, jobs []*job, d Deps) error {
+	if p.Reconcile != nil {
+		return nil
+	}
+	bySHA := map[string]gap{}
+	for _, j := range jobs {
+		if j.create || j.result.Result != "" {
+			continue
+		}
+		f, _, err := provenance.Parse(j.current)
+		if err != nil || f.RoutedPaths == nil || !strings.EqualFold(f.SourceRepo, p.Source) ||
+			!cursor.ValidSHA(f.SourceSHA) || strings.EqualFold(f.SourceSHA, p.From) {
+			continue
+		}
+		g, ok := bySHA[f.SourceSHA]
+		if !ok {
+			changed, err := d.Source.Changes(ctx, p.Source, f.SourceSHA, p.From)
+			switch {
+			case errors.Is(err, plan.ErrBehind):
+				// The page is ahead of from, after a run that pushed it and did
+				// not advance the cursor: nothing was skipped.
+			case errors.Is(err, plan.ErrDiverged), errors.Is(err, plan.ErrIncomplete):
+				g.all = true
+			case err != nil:
+				return fmt.Errorf("page %s: %w", j.page.Path, err)
+			default:
+				g.paths = map[string]bool{}
+				for _, c := range changed {
+					g.paths[c.Path] = true
+					if c.PreviousPath != "" {
+						g.paths[c.PreviousPath] = true
+					}
+				}
+			}
+			bySHA[f.SourceSHA] = g
+		}
+		j.gap = g
+	}
+	return nil
+}
+
 // routedPaths is the routed_paths to stamp on j's page: its reconcile entry's
 // routed_paths, else the current page's routed_paths (none for a create) plus
 // its source_paths, minus the paths the plan reports removed or renamed away.
-// It is nil, an unknown set, when the current page records none.
+// For a version 1 update it also leaves out the files changed in the page's gap,
+// and adds a source_path the set does not hold only when this range's patch
+// shows the whole file. It is nil, an unknown set, when the current page records
+// none.
 func routedPaths(p *plan.Plan, j *job) []string {
 	if rp, ok := p.ReconcilePage(j.page.Path); ok && rp.RoutedPaths != nil {
 		return slices.Clone(rp.RoutedPaths)
@@ -367,8 +430,17 @@ func routedPaths(p *plan.Plan, j *job) []string {
 			gone[c.PreviousPath] = true
 		}
 	}
+	shown := j.page.SourcePaths
+	if !j.create && p.Reconcile == nil {
+		known = slices.DeleteFunc(known, j.gap.has)
+		shown = slices.DeleteFunc(slices.Clone(shown), func(sp string) bool {
+			return !slices.Contains(known, sp) && !slices.ContainsFunc(p.ChangedPaths, func(c plan.ChangedPath) bool {
+				return c.Path == sp && c.Complete(known)
+			})
+		})
+	}
 	out := []string{}
-	for _, sp := range slices.Concat(known, j.page.SourcePaths) {
+	for _, sp := range slices.Concat(known, shown) {
 		if !gone[sp] {
 			out = append(out, sp)
 		}

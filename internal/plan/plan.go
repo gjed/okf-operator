@@ -118,6 +118,13 @@ type ChangedPath struct {
 	PreviousPath string `json:"previous_path"`
 }
 
+// Complete reports whether the patch of c shows the whole content of c.Path to
+// a page that reflects the files in held: the file was added, or renamed from
+// one of them.
+func (c ChangedPath) Complete(held []string) bool {
+	return c.Status == "added" || c.Status == "renamed" && slices.Contains(held, c.PreviousPath)
+}
+
 // Page is one knowledge page the range affects.
 type Page struct {
 	Path        string   `json:"path"`
