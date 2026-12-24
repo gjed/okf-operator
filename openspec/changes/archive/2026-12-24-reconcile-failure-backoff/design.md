@@ -16,10 +16,10 @@
   - A `Source` that is already long overdue at its first failure (controller down for days) waits the 24h cap at once. Accepted.
 - **Attempt time is the finish time.** A wait counted from the start of a slow reconcile could be over before the run ends.
 - **Plan first.** If the last run was a failed reconcile, the next one is `plan` even when the retry is already due.
-- **Due retry delay.** `next` returns at least one second for a pending retry, so it is never zero or negative.
+- **Due retry delay.** `next` returns at least one second for the pending retry of a due reconcile, so it is never zero or negative. A reconcile that is not due (the interval was raised) or has no recorded attempt time gets no such delay, which would repeat on every run.
 - **Missing `KnowledgeBase`.** That run cannot do anything, so it requeues at `requeueInterval`; the one second delay would loop.
 - **`Reconciled` condition.** `Ready` and `lastError` are cleared by the next successful `plan`, so a separate condition carries the reconcile failure.
 
 ## Risks / Trade-offs
 
-- [Helm does not upgrade CRDs] Without the new CRD the API server drops `lastReconcileAttemptTime`, so the retry has no backoff and `reconcile` and `plan` alternate → the upgrade must apply the CRDs, as `docs/controller.md` says.
+- [Helm does not upgrade CRDs] Without the new CRD the API server drops `lastReconcileAttemptTime`, so the retry has no backoff and `reconcile` and `plan` alternate every `requeueInterval` → the upgrade must apply the CRDs, as `docs/controller.md` says.
