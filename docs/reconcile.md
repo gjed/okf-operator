@@ -72,6 +72,9 @@ Every version 1 key keeps its meaning. `from` is the cursor `reconcile` read, em
 | `cursor`              | `missing`, `head` (at `to`), `ancestor` (behind `to`) or `diverged` (diverged from `to`)                         |
 | `pages`               | One entry per plan page: `reason` (`backfill`, `stale`, `rename`, `widened`), `evidence`, `base`, `routed_paths` |
 | `deletion_candidates` | Pages whose sources are gone, with their `source_sha` and `source_paths`                                         |
+| `pages_left`          | Only in a partial plan: the pages left to later batches                                                          |
+
+The [controller](controller.md#batches) limits a plan to `maxPages` `update` and `create` pages and continues after the last one in its next run. Such a partial plan carries `pages_left`, and `propose` leaves the cursor where it is. The `reconcile` command has no limit, so it never prints the key, and a `write` older than the key rejects a plan that carries it.
 
 `routed_paths` lists every source file routed to the page at `to`; `write` stamps it as the page's provenance `routed_paths`. Plans printed before it existed omit it and keep their digest, but a `write` older than this key rejects a plan that carries it.
 
@@ -100,8 +103,8 @@ okf-operator propose --plan plan.json --report report.json \
 
 A backfill can plan many pages, and pages with evidence `files` carry whole source files, so raise `--max-pages` and `--max-tokens-per-page` as needed. A run over `--max-pages` exits 1 before any model call. A page over `--max-tokens-per-page` is dropped with `over_budget` and the others are written; see [Budget](write.md#budget).
 
-`propose` then commits the pages, opens or updates the bot PR, and moves the cursor from `from` to `to`; see [Operator state](state.md#re-anchoring).
+`propose` then commits the pages, opens or updates the bot PR, and moves the cursor from `from` to `to`; see [Operator state](state.md#re-anchoring). The controller does not need a raised limit: it reconciles [in batches](controller.md#batches).
 
 ## Telemetry
 
-`reconcile` annotates the dispatcher's `reconcile` span with `okf.source.repo`, `okf.bundle`, `okf.reconcile.from`, `okf.reconcile.to`, `okf.reconcile.cursor`, `okf.reconcile.re_anchor`, `okf.reconcile.deletion_candidates` and `okf.reconcile.pages.<reason>`. It adds the counters `okf.reconcile.pages` (attribute `okf.reconcile.reason`), `okf.reconcile.deletion_candidates` and `okf.reconcile.re_anchors`, labelled by source repo and bundle. A re-anchor is counted when it is planned; `propose` reports whether the cursor moved.
+`reconcile` annotates the dispatcher's `reconcile` span with `okf.source.repo`, `okf.bundle`, `okf.reconcile.from`, `okf.reconcile.to`, `okf.reconcile.cursor`, `okf.reconcile.re_anchor`, `okf.reconcile.deletion_candidates` and `okf.reconcile.pages.<reason>`. It adds the counters `okf.reconcile.pages` (attribute `okf.reconcile.reason`), `okf.reconcile.deletion_candidates` and `okf.reconcile.re_anchors`, labelled by source repo and bundle. A re-anchor is counted when it is planned, for a reconcile in batches with the last one; `propose` reports whether the cursor moved.

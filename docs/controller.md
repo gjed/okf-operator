@@ -124,7 +124,7 @@ spec:
 
 `limits` bounds the model work of one run, see [Budget](write.md#budget). Both values are at least 1.
 
-- `maxPages`: the most `update` and `create` pages in one run. A run over it fails at `write`.
+- `maxPages`: the most `update` and `create` pages in one run. A reconcile over it runs [in batches](#batches). A `plan` run over it fails at `write` and starts such a reconcile, see [Recovery](#recovery). A conflicting bot PR with more conflicting pages than this fails at `repair`.
 - `maxTokensPerPage`: the most tokens for one page, for `write` and for `review`; the review prompt holds the page before and after plus the diffs. A page over it is dropped with `over_budget` and the others are proposed. What the prompt does not use is sent to the model endpoint as `max_tokens`, so a limit above the model's context window or output cap can make the endpoint reject the call.
 
 After upgrading from a release without `limits`, apply the CRDs, see [Install](#install).
@@ -162,8 +162,9 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 | `lastCursor`               | The commit the cursor held after the last run, as `propose` reported it                                                       |
 | `lastPR`                   | Number and URL of the bot PR                                                                                                  |
 | `lastError`                | The redacted error of the last run, empty after a success                                                                     |
-| `lastReconcileTime`        | When the last successful reconcile run started                                                                                |
-| `lastReconcileAttemptTime` | When the last reconcile run, successful or not, finished                                                                      |
+| `lastReconcileTime`        | When the last successful reconcile run, or its last batch, started                                                            |
+| `lastReconcileAttemptTime` | When the last reconcile run or batch, successful or not, finished                                                             |
+| `reconcileProgress`        | Between [batches](#batches) only: the `commit` they run at, the page they got to (`after`) and `pagesLeft`                    |
 | `droppedPages`             | Path and drop reason of the pages runs left as they were, see below                                                           |
 
 `lastCursor` is informational: every run reads the cursor from `kb-state`. Every run also records a `RunSucceeded` or `RunFailed` event on the `Source`.
@@ -171,7 +172,7 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 `droppedPages` lists the pages `write` dropped, for any [reason](write.md#report), so that a page dropped on every run does not go stale unnoticed. The bot PR body names them too, but a run that changes nothing else opens no PR. Drops alone leave `Ready` `True`. The run's event names up to five of them.
 
 - A run records its drops once `propose` succeeded, even when it fails later. A run that fails before that leaves the list alone, because the next run plans the same pages again.
-- A successful reconcile looks at every routed page, so its drops replace the list. This is the only way an entry is removed, so with `reconcileInterval: 0s` entries stay until a recovery reconcile.
+- A successful reconcile looks at every routed page, so its drops replace the list. One [batch](#batches) looks at part of them, in path order, and replaces only the entries of that part. This is the only way an entry is removed, so with `reconcileInterval: 0s` entries stay until a recovery reconcile.
 - A `plan` run sees only its range, so it adds and updates entries and removes none. A later `plan` run that updates a listed page does not make it current: the dropped files stay out of its `routed_paths` until a reconcile sends them. Two dropped changes are never sent after such an update, although a reconcile still removes the entry: any change to a page without `routed_paths`, and the removal of a source file. To refresh such a page, remove its `source_sha`, see [Provenance](write.md#provenance).
 - A conflicting page of a bot PR that the [repair](state.md#repairing-a-bot-pr) drops keeps the default branch's version and is added to the list once the repair is pushed. In a reconcile run, the reconcile's own result for the page replaces it.
 
@@ -196,7 +197,7 @@ The bot logins come from `GET /app` and are learned on each knowledge base's fir
 1. Find the open bot PR and read its `mergeable_state`. A PR that is `behind` is updated with update-branch and a `dirty` one has its conflicting pages regenerated, see [Repairing a bot PR](state.md#repairing-a-bot-pr). Approvals of the review App on any other commit of the PR are dismissed. The checkout commit is the PR's head after the repair, else the default branch head.
 1. Download that commit with `GET /repos/{owner}/{repo}/tarball/{sha}` into a temporary directory, removed after the run. The image has no git.
 1. Read `.kb/routing.yaml` from the default branch head, as the README asks CLI users to pass with `--routing`: the bot branch's copy is as old as its PR.
-1. `plan`, or `reconcile` when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too.
+1. `plan`, or `reconcile` while one runs [in batches](#batches), or when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too.
 1. `write` against the checkout, then `propose` with the checkout commit as the knowledge base.
 1. Only for a `plan` run whose `propose` opened or updated the PR: `gate` without the review. If it passes, read the review App Secret and the reviewer model key, run `review`, `gate` with the review result, and `approve` with the review App.
 1. A run whose `propose` pushed nothing, while the bot PR head is still the one the controller last pushed, runs `gate` without the review on that head again, with the plan remembered from that push. It does not review or approve, unless this run's repair moved the head: then it runs the full step above on the repaired head, with the plan of the whole range, so the approval the repair dismissed is given again.
@@ -205,15 +206,30 @@ The deterministic gate runs first, so a PR that can never auto-merge costs no re
 
 The pipeline runs in the controller process. A Job per run is the upgrade path when each step needs its own Secrets.
 
+### Batches
+
+A reconcile with more than `maxPages` stale `update` and `create` pages runs in batches, so no run sends more pages to the model than the limit. Each batch takes the next pages in path order, pushes them to the bot PR and records where it stopped in `reconcileProgress`. The next run is the next batch, whatever else is due.
+
+- Every batch reconciles the same source commit. The cursor stays where it is until the last batch, which moves it to that commit after its PR update succeeded. No `plan` runs in between.
+- A batch that leaves pages is a successful run: `Ready` is `True` and its message says how many pages are left. `Reconciled` and `lastReconcileTime` change with the last batch only.
+- Batches start at least 5 minutes apart, so one `Source` runs at most 12 an hour. A webhook or a restart before that runs nothing. The interval is fixed.
+- After the last of several batches the next run, a `plan`, follows one second later: it picks up commits merged in the meantime.
+- A page a batch drops is not tried again by the later batches of the same reconcile.
+- Deletion candidates are listed by the first batch only. If it changes no page, they appear in its log and not in the PR.
+- A batch that fails clears `reconcileProgress` and backs off like any failed reconcile, see step 6 of [A run](#a-run). The retry starts at the source HEAD and the first page; pages already on the bot branch are current and are not sent again. This also covers a recorded commit that no longer exists and a `Source` whose `repository` was edited. A missing `KnowledgeBase` is not a failed batch.
+- The bot PR collects one reconcile section per batch. If it conflicts with the default branch, the [repair](state.md#repairing-a-bot-pr) refuses it and every following batch fails until you resolve or close the PR ([issue 88](https://github.com/gjed/okf-operator/issues/88)).
+
+`reconcileProgress` needs the `Source` CRD of this release, see [Install](#install). An older CRD silently removes it: every batch then starts at the first page, where finished pages are not sent again, but pages that are always dropped are retried each time and can keep the reconcile from getting further, the 5 minutes are not enforced, and `plan` runs can come between batches. The cursor does not pass a left-out page through a batch, but such a `plan` run can move it; the next scheduled reconcile picks the page up by its provenance. Apply the CRDs.
+
 ### Recovery
 
-A `plan` run that fails because the cursor diverged from the source history (a force-push or history rewrite) or because the range lists 300 or more files can only be continued by `reconcile`. It sets `Ready` to `False` with reason `ReconcileRequired`, and the next run, one second later, is a `reconcile`, whatever `reconcileInterval` says. A successful one is like any other: it re-anchors the cursor, sets `lastReconcileTime`, from which the next scheduled reconcile counts, and the run after it is a `plan`. Its PR goes to a human.
+A `plan` run that fails because the cursor diverged from the source history (a force-push or history rewrite), because the range lists 300 or more files or because it affects more than `maxPages` pages can only be continued by `reconcile`. It sets `Ready` to `False` with reason `ReconcileRequired`, and the next run, one second later, is a `reconcile`, whatever `reconcileInterval` says. A successful one is like any other: it re-anchors the cursor, sets `lastReconcileTime`, from which the next scheduled reconcile counts, and the run after it is a `plan`. Its PR goes to a human.
 
 - A recovery that fails is followed by a `plan` run and retried with the backoff of step 6, counted from when `Ready` turned `False`: with the default `requeueInterval` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A webhook meanwhile runs `plan`. If `Ready` was already `False` for another reason, the waits start longer.
 - `reconcileInterval: 0s` disables the schedule and the retries of scheduled reconciles, not recovery, which is the only way out of a diverged cursor.
 - A source HEAD that is behind the cursor does not start a recovery, because `reconcile` refuses to move the cursor back. The `Source` recovers when its HEAD moves past the cursor again, or diverges from it.
 - A diverged range found while [repairing a bot PR](state.md#repairing-a-bot-pr) does not start one either: `reconcile` would go through the same repair first. Resolve that PR by hand or close it.
-- A recovery that selects more than `maxPages` pages ([issue 75](https://github.com/gjed/okf-operator/issues/75)) still fails and backs off. A page over the token budget is only dropped.
+- A recovery that selects more than `maxPages` pages runs [in batches](#batches). A page over the token budget is only dropped.
 
 ### Serialisation
 
@@ -248,7 +264,7 @@ Publishing the gate result as a required check run was rejected: it needs **Chec
 
 Drop reasons: `signature`, `too_large`, `malformed`, `knowledge_repo`, `bot`, `ignored_event`, `no_source`.
 
-`merge_to_pr` is the time from the earliest source PR merge the webhook saw for a `Source` to the run that opened or updated its knowledge PR. `cursor.staleness` is the time since a run last left the cursor at the source HEAD. Both are kept in memory and start over after a restart, and both are dropped when the `Source` is deleted, so a deleted `Source` stops reporting staleness. `cursor.staleness` carries the source repo only: two `Source`s on the same repo share one series.
+`merge_to_pr` is the time from the earliest source PR merge the webhook saw for a `Source` to the run that opened or updated its knowledge PR and left the cursor at the source HEAD. A batch that leaves pages, or a last batch behind the HEAD, records neither metric. `cursor.staleness` is the time since a run last left the cursor at the source HEAD. Both are kept in memory and start over after a restart, and both are dropped when the `Source` is deleted, so a deleted `Source` stops reporting staleness. `cursor.staleness` carries the source repo only: two `Source`s on the same repo share one series.
 
 Each run is one `controller run` trace with the source, knowledge repo, mode, outcome, PR and, on failure, the stage. Each stage is a child span named after it, carrying the same attributes as the matching CLI command. Keys, JWTs, installation tokens, webhook secrets and model keys are redacted from logs, events, status and spans.
 

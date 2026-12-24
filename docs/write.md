@@ -73,7 +73,7 @@ Other frontmatter keys keep their order and values. In a `plan` run, a reply tha
 
 Both limits are checked before the first model call.
 
-- `--max-pages` (default 10): the most `update` and `create` pages in one run. A run over it exits 1 and calls no model.
+- `--max-pages` (default 10): the most `update` and `create` pages in one run. A run over it exits 1 and calls no model. The controller takes it from `maxPages` and splits a reconcile over it [into batches](controller.md#batches).
 - `--max-tokens-per-page` (default 16000): the most tokens for one page, all attempts together. The prompt is estimated at one token per three bytes, and the whole current page, or the template for a create, must fit as output. A page whose first attempt does not fit is dropped with reason `over_budget` without a model call, and a warning names it, its estimated tokens and the limit. A retry that would not fit is not made and the page is dropped with reason `validation_failed`.
 
 An over-budget page does not stop the others: `write` exits 0, also when every page is over budget, and `propose` then moves the cursor without a PR, as for any report whose pages were all dropped. (Earlier releases exited 1.) The dropped page keeps its `source_sha`, so a later `reconcile` plans it again. The prompt holds the style reference pages, so a large reference page counts against every page that takes it.
