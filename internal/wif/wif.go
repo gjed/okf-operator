@@ -99,6 +99,18 @@ func (c *Cache) Token(ctx context.Context, f v1alpha1.Federation, secret func(st
 	return token, nil
 }
 
+// Drop forgets the cached token of f if it is token, one the model endpoint
+// refused, so the next call exchanges again.
+func (c *Cache) Drop(f v1alpha1.Federation, token string) {
+	e := c.entry(withDefaults(f))
+	// Waits at most for an exchange in progress, which has a timeout.
+	e.lock <- struct{}{}
+	defer func() { <-e.lock }()
+	if e.token == token {
+		e.token = ""
+	}
+}
+
 // withDefaults applies what an object stored without them lacks. An empty
 // audience would get a token of the API server itself.
 func withDefaults(f v1alpha1.Federation) v1alpha1.Federation {

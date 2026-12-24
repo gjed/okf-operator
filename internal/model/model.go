@@ -35,7 +35,10 @@ type Client struct {
 	// Token, when set, is called before each request and its result is used as
 	// APIKey, so a short-lived token is never held for longer than one request.
 	Token func(context.Context) (string, error)
-	HTTP  *http.Client // nil → 5-minute timeout client
+	// Refused, when set, is called with the token of a request the endpoint
+	// answered with 401 or 403.
+	Refused func(token string)
+	HTTP    *http.Client // nil → 5-minute timeout client
 	// Temperature is sent only when non-nil; nil leaves the endpoint's default,
 	// since Claude 4.7 and later reject values below 1.
 	Temperature *float64
@@ -133,6 +136,9 @@ func (c *Client) Complete(ctx context.Context, r Request) (Reply, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if c.Refused != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+		c.Refused(c.APIKey)
+	}
 	if resp.StatusCode >= http.StatusBadRequest {
 		// Redact the full bounded body before truncating, so a key that
 		// straddles the 512-byte cut is replaced rather than split.

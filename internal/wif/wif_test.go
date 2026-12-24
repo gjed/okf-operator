@@ -267,3 +267,16 @@ func TestFailedRefreshServesTheCachedToken(t *testing.T) {
 		t.Fatal("want the exchange error when the token is about to expire")
 	}
 }
+
+func TestDrop(t *testing.T) {
+	f := newFake(t, lasting(3600))
+	first := token(t, f, block)
+	f.Drop(block, "another-token")
+	if got := token(t, f, block); got != first {
+		t.Fatalf("token = %s after dropping another, want %s", got, first)
+	}
+	f.Drop(block, first)
+	if got := token(t, f, block); got == first || len(f.bodies) != 2 {
+		t.Fatalf("token %s after %d exchanges, want a new one", got, len(f.bodies))
+	}
+}
