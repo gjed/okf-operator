@@ -156,7 +156,8 @@ spec:
               droppedPages:
                 description: |-
                   DroppedPages are the pages runs dropped. A successful reconcile run
-                  replaces the list; other runs only add and update entries.
+                  replaces the entries of the pages it looked at; other runs only add and
+                  update entries.
                 items:
                   description: DroppedPage is a page a run left as it was.
                   properties:
@@ -215,6 +216,27 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              reconcileProgress:
+                description: |-
+                  ReconcileProgress is set between the batches of a reconcile over the
+                  page limit; the next run is the next batch.
+                properties:
+                  after:
+                    description: After is the last page path the batches handled.
+                    type: string
+                  commit:
+                    description: Commit is the source commit every batch reconciles
+                      at.
+                    type: string
+                  pagesLeft:
+                    description: PagesLeft counts the pages left for later batches.
+                    format: int32
+                    type: integer
+                required:
+                - after
+                - commit
+                - pagesLeft
+                type: object
             type: object
         required:
         - spec

@@ -636,3 +636,144 @@ func TestRecoveryWithoutAttemptTime(t *testing.T) {
 		t.Fatalf("run = %s, requeue %v, want plan at the requeue interval", m, after)
 	}
 }
+
+// batchPipeline answers every reconcile with the next of batches, the pages it
+// dropped and whether pages are left; err fails the next run.
+type batchPipeline struct {
+	fakePipeline
+	batches []Outcome
+	err     error
+}
+
+func newBatchPipeline(batches ...Outcome) *batchPipeline {
+	p := &batchPipeline{batches: batches}
+	p.run = func(_ context.Context, job Job) (Outcome, error) {
+		if err := p.err; err != nil {
+			p.err = nil
+			return Outcome{}, err
+		}
+		if job.Mode != v1alpha1.ModeReconcile || len(p.batches) == 0 {
+			return Outcome{}, nil
+		}
+		out := p.batches[0]
+		p.batches = p.batches[1:]
+		return out, nil
+	}
+	return p
+}
+
+// batch looked at the pages in (after, through] and dropped dropped; through
+// "" is the last batch.
+func batch(after, through string, dropped ...string) Outcome {
+	out := Outcome{Examined: &PageRange{After: after, Through: through}}
+	for _, d := range dropped {
+		out.Dropped = append(out.Dropped, v1alpha1.DroppedPage{Path: d, Reason: "over_budget"})
+	}
+	if through != "" {
+		out.Progress = &v1alpha1.ReconcileProgress{Commit: strings.Repeat("c", 40), After: through, PagesLeft: 2}
+	}
+	return out
+}
+
+func droppedPaths(s v1alpha1.SourceStatus) string {
+	var out []string
+	for _, d := range s.DroppedPages {
+		out = append(out, d.Path)
+	}
+	return strings.Join(out, " ")
+}
+
+// Batches are spaced, a run before the next one is due does nothing, and only
+// the last one completes the reconcile.
+func TestReconcileInBatches(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	for name, every := range map[string]*metav1.Duration{"weekly": nil, "disabled": {}} {
+		t.Run(name, func(t *testing.T) {
+			p := newBatchPipeline(batch("", "c", "b"), batch("c", "f", "e"), batch("f", ""))
+			src := newSource("api", "acme/api", "kb", now.Add(-8*24*time.Hour))
+			src.Spec.ReconcileInterval = every
+			// Entries of an earlier reconcile: a and d are current now.
+			src.Status.DroppedPages = []v1alpha1.DroppedPage{{Path: "a", Reason: "x"}, {Path: "d", Reason: "x"}, {Path: "g", Reason: "x"}}
+			src.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReconciled, Status: metav1.ConditionFalse, Reason: "WriteFailed", LastTransitionTime: metav1.NewTime(now.Add(-time.Hour))}}
+			src.Status.LastReconcileAttemptTime = new(metav1.NewTime(now.Add(-48 * time.Hour)))
+			c := newClient(t, knowledgeBase("kb", "acme/kb"), src)
+			r, _, _ := newReconciler(c, p, now)
+			// With the schedule disabled only recorded progress starts a run.
+			if every != nil {
+				s := getSource(t, r, "api")
+				s.Status.ReconcileProgress = &v1alpha1.ReconcileProgress{Commit: strings.Repeat("c", 40)}
+				if err := c.Status().Update(context.Background(), s); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			m, after := runAt(t, r, &p.fakePipeline, now)
+			st := getSource(t, r, "api").Status
+			ready := apimeta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReady)
+			if m != v1alpha1.ModeReconcile || after != batchInterval || st.LastReconcileTime != nil || !reconcileFailed(getSource(t, r, "api")) ||
+				ready.Status != metav1.ConditionTrue || !strings.Contains(ready.Message, "2 pages left") || droppedPaths(st) != "b d g" {
+				t.Fatalf("first batch = %s, requeue %v, status %+v", m, after, st)
+			}
+
+			// A webhook, and a restart, before the next batch is due.
+			r, _, _ = newReconciler(c, p, now)
+			runs := len(p.modes())
+			if _, after := runAt(t, r, &p.fakePipeline, now.Add(2*time.Minute)); after != 3*time.Minute || len(p.modes()) != runs {
+				t.Fatalf("early run: requeue %v, runs %v", after, p.modes())
+			}
+
+			m, after = runAt(t, r, &p.fakePipeline, now.Add(batchInterval))
+			if st = getSource(t, r, "api").Status; m != v1alpha1.ModeReconcile || after != batchInterval || droppedPaths(st) != "b e g" {
+				t.Fatalf("second batch = %s, requeue %v, status %+v", m, after, st)
+			}
+			if got := p.jobs[len(p.jobs)-1].Source.Status.ReconcileProgress; got == nil || got.After != "c" {
+				t.Fatalf("progress of the job = %+v", got)
+			}
+
+			last := now.Add(2 * batchInterval)
+			m, after = runAt(t, r, &p.fakePipeline, last)
+			st = getSource(t, r, "api").Status
+			if m != v1alpha1.ModeReconcile || after != minRetryDelay || st.ReconcileProgress != nil || st.LastReconcileTime == nil ||
+				reconcileFailed(getSource(t, r, "api")) || droppedPaths(st) != "b e" {
+				t.Fatalf("last batch = %s, requeue %v, status %+v", m, after, st)
+			}
+			if m, after = runAt(t, r, &p.fakePipeline, last.Add(minRetryDelay)); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+				t.Fatalf("run after the batches = %s, requeue %v", m, after)
+			}
+		})
+	}
+}
+
+// A failed batch clears the progress and backs off like any failed reconcile;
+// a missing KnowledgeBase is not a failed batch.
+func TestFailedBatchClearsProgress(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	p := newBatchPipeline(batch("", "c", "b"))
+	kb := knowledgeBase("kb", "acme/kb")
+	r, _, _ := newReconciler(newClient(t, kb, newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	runAt(t, r, &p.fakePipeline, now)
+
+	if err := r.Client.Delete(context.Background(), kb); err != nil {
+		t.Fatal(err)
+	}
+	r.Now = func() time.Time { return now.Add(batchInterval) }
+	res, err := r.Reconcile(context.Background(), request("api"))
+	if st := getSource(t, r, "api").Status; err != nil || res.RequeueAfter != DefaultRequeueInterval || st.ReconcileProgress == nil {
+		t.Fatalf("without a KnowledgeBase: %+v, %v, status %+v", res, err, st)
+	}
+	kb.ResourceVersion = ""
+	if err := r.Client.Create(context.Background(), kb); err != nil {
+		t.Fatal(err)
+	}
+
+	p.err = &RunError{Stage: StageReconcile, Msg: "commit is gone"}
+	at := now.Add(2 * batchInterval)
+	m, after := runAt(t, r, &p.fakePipeline, at)
+	st := getSource(t, r, "api").Status
+	if m != v1alpha1.ModeReconcile || after != DefaultRequeueInterval || st.ReconcileProgress != nil || !reconcileFailed(getSource(t, r, "api")) || droppedPaths(st) != "b" {
+		t.Fatalf("failed batch = %s, requeue %v, status %+v", m, after, st)
+	}
+	if m, _ = runAt(t, r, &p.fakePipeline, at.Add(time.Minute)); m != v1alpha1.ModePlan {
+		t.Fatalf("run after a failed batch = %s, want plan", m)
+	}
+}

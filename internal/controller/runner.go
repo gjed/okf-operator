@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -136,7 +137,10 @@ type run struct {
 
 // fail wraps err as a RunError of stage with every known secret redacted.
 func (r *run) fail(stage string, err error) error {
-	return &RunError{Stage: stage, Msg: r.secrets.Redact(err.Error()), ReconcileRequired: stage == StagePlan && reconcileRequired(err)}
+	// Only plan runs reach the write stage with too many pages: a reconcile
+	// runs in batches, and a repair fails at its own stage.
+	required := stage == StagePlan && reconcileRequired(err) || stage == StageWrite && errors.Is(err, write.ErrTooManyPages)
+	return &RunError{Stage: stage, Msg: r.secrets.Redact(err.Error()), ReconcileRequired: required}
 }
 
 // reconcileRequired reports whether a reconcile can continue where plan
@@ -373,11 +377,17 @@ func (r *run) pipeline(ctx context.Context) error {
 		h.base, h.repaired = rep.Head, true
 	}
 	var p *plan.Plan
+	// progress is set when this run is a later batch of a reconcile.
+	var progress v1alpha1.ReconcileProgress
 	if r.job.Mode == v1alpha1.ModeReconcile {
+		if pr := r.job.Source.Status.ReconcileProgress; pr != nil {
+			progress = *pr
+		}
+		maxPages, _ := limits(r.job.KnowledgeBase)
 		p, err = stage(ctx, r, StageReconcile, func(ctx context.Context) (*plan.Plan, error) {
-			return reconcile.Build(ctx, r.source, "", reconcile.Deps{
+			return reconcile.Build(ctx, r.source, progress.Commit, reconcile.Deps{
 				Routing: rm, Cursor: cur, Differ: differ, Tree: reconcile.GitHubTree{Clients: srcRead},
-				KnowledgeDir: dir, Logger: r.logger,
+				KnowledgeDir: dir, Logger: r.logger, MaxPages: maxPages, After: progress.After,
 			})
 		})
 	} else {
@@ -413,6 +423,9 @@ func (r *run) pipeline(ctx context.Context) error {
 		return err
 	}
 	r.out.Cursor, r.out.AtHead = p.From, true
+	if p.Reconcile != nil {
+		r.examined(ctx, differ, p, progress)
+	}
 	r.out.Dropped = droppedPages(rep)
 	if res.CursorAdvanced {
 		r.out.Cursor = res.To
@@ -443,6 +456,28 @@ func (r *run) pipeline(ctx context.Context) error {
 	}
 	r.gated.put(key, res.Commit, p)
 	return gateAndApprove(ctx, &githubPRStages{run: r, pr: res.PR.Number, plan: p, kbRead: kbRead, srcRead: srcRead}, &r.out)
+}
+
+// examined records which pages the proposed reconcile plan p looked at, and
+// where the next batch starts when p left pages.
+func (r *run) examined(ctx context.Context, differ plan.GitHubDiffer, p *plan.Plan, progress v1alpha1.ReconcileProgress) {
+	r.out.Examined = &PageRange{After: progress.After}
+	if left := p.Reconcile.PagesLeft; left > 0 {
+		last := p.Pages[len(p.Pages)-1].Path
+		r.out.Examined.Through = last
+		r.out.Progress = &v1alpha1.ReconcileProgress{Commit: p.To, After: last, PagesLeft: int32(min(left, math.MaxInt32))}
+		r.out.AtHead = false
+		return
+	}
+	if progress.Commit == "" {
+		return
+	}
+	// The source may have moved while the batches ran.
+	head, err := differ.Head(ctx, r.source)
+	if err != nil {
+		r.logger.WarnContext(ctx, "read source HEAD", "err", r.secrets.Redact(err.Error()))
+	}
+	r.out.AtHead = err == nil && head == p.To
 }
 
 // dismissSuperseded dismisses the review App's approvals of every commit of

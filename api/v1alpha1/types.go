@@ -147,6 +147,16 @@ type DroppedPage struct {
 	Reason string `json:"reason"`
 }
 
+// ReconcileProgress is where a reconcile that runs in batches stands.
+type ReconcileProgress struct {
+	// Commit is the source commit every batch reconciles at.
+	Commit string `json:"commit"`
+	// After is the last page path the batches handled.
+	After string `json:"after"`
+	// PagesLeft counts the pages left for later batches.
+	PagesLeft int32 `json:"pagesLeft"`
+}
+
 // SourceStatus is what the last runs did. The cursor itself lives on the
 // knowledge repo's kb-state branch; LastCursor is informational.
 type SourceStatus struct {
@@ -179,8 +189,13 @@ type SourceStatus struct {
 	// not, finished. The retry of a failed one is counted from it.
 	// +optional
 	LastReconcileAttemptTime *metav1.Time `json:"lastReconcileAttemptTime,omitempty"`
+	// ReconcileProgress is set between the batches of a reconcile over the
+	// page limit; the next run is the next batch.
+	// +optional
+	ReconcileProgress *ReconcileProgress `json:"reconcileProgress,omitempty"`
 	// DroppedPages are the pages runs dropped. A successful reconcile run
-	// replaces the list; other runs only add and update entries.
+	// replaces the entries of the pages it looked at; other runs only add and
+	// update entries.
 	// +optional
 	// +listType=map
 	// +listMapKey=path
