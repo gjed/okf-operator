@@ -92,7 +92,7 @@ A diverged cursor, or a source with no cursor that needs a backfill, goes throug
 | `ancestor`         | Moved to `to`, like a `plan` run                                             |
 | `head`             | Not written; the bot PR still carries the refreshed pages                    |
 
-Unlike an initial `plan`, an initial reconcile plan takes the full `propose` path: checkout checks, commit and bot PR first, cursor last. A run that fails before the cursor write leaves the cursor where it was, so a diverged cursor stays diverged and `plan` keeps exiting 1 until a reconcile run succeeds. A cursor moved by another run after `reconcile` read it fails `propose`; re-run `reconcile`.
+Unlike an initial `plan`, an initial reconcile plan takes the full `propose` path: checkout checks, commit and bot PR first, cursor last. A run that fails before the cursor write leaves the cursor where it was, so a diverged cursor stays diverged and `plan` keeps exiting 1 until a reconcile run succeeds; the controller starts that run itself, see [Recovery](controller.md#recovery). A cursor moved by another run after `reconcile` read it fails `propose`; re-run `reconcile`.
 
 ## Declined ranges
 

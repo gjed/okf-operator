@@ -36,6 +36,9 @@ const (
 	maxReconcileBackoff = 24 * time.Hour
 	// minRetryDelay is the requeue delay for a retry that is already due.
 	minRetryDelay = time.Second
+	// reasonReconcileRequired is the Ready reason of a plan run that only a
+	// reconcile run can get past.
+	reasonReconcileRequired = "ReconcileRequired"
 )
 
 // SourceReconciler runs Sources. Runs of Sources that share a knowledge repo
@@ -117,9 +120,32 @@ func retryAt(s *v1alpha1.Source, due time.Time) time.Time {
 	return at.Add(min(max(at.Sub(due), requeueInterval(s)), maxReconcileBackoff))
 }
 
-// mode picks reconcile when one is due, else plan. A failed reconcile is
+// recoveryAt is when the reconcile that the last plan run asked for may run,
+// and false when it asked for none. The reconcile is due since Ready turned
+// False, which does not move while runs keep failing: it runs at once unless
+// one was attempted since, and then backs off like a scheduled one.
+func recoveryAt(s *v1alpha1.Source) (time.Time, bool) {
+	ready := apimeta.FindStatusCondition(s.Status.Conditions, v1alpha1.ConditionReady)
+	if ready == nil || ready.Reason != reasonReconcileRequired {
+		return time.Time{}, false
+	}
+	since := ready.LastTransitionTime.Time
+	if at := s.Status.LastReconcileAttemptTime; at != nil && at.Time.Before(since) {
+		return since, true
+	}
+	return retryAt(s, since), true
+}
+
+// mode picks reconcile when one is due, else plan. A plan run that asks for a
+// reconcile makes it due whatever the schedule says. A failed reconcile is
 // followed by a plan run and retried at retryAt.
 func mode(s *v1alpha1.Source, now time.Time) string {
+	if at, ok := recoveryAt(s); ok {
+		if now.Before(at) {
+			return v1alpha1.ModePlan
+		}
+		return v1alpha1.ModeReconcile
+	}
 	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
 	due := reconcileBase(s).Add(every)
 	if every <= 0 || now.Before(due) {
@@ -132,18 +158,26 @@ func mode(s *v1alpha1.Source, now time.Time) string {
 }
 
 // next is the requeue delay: the requeue interval, or less when the next
-// reconcile run or the retry of a failed one is due sooner. A retry that is
-// already due gets minRetryDelay. Without a recorded attempt time there is no
-// retry to schedule, so that delay would loop.
+// reconcile run, scheduled or asked for by plan, or the retry of a failed one
+// is due sooner. A recovery or a retry that is already due gets minRetryDelay.
+// After a failed reconcile without a recorded attempt time there is nothing to
+// back off from, so that delay would loop.
 func next(s *v1alpha1.Source, now time.Time) time.Duration {
 	d := requeueInterval(s)
-	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
-	if every <= 0 {
-		return d
+	at, recovery := recoveryAt(s)
+	if !recovery {
+		every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
+		if every <= 0 {
+			return d
+		}
+		at = reconcileBase(s).Add(every)
 	}
-	at := reconcileBase(s).Add(every)
 	until := at.Sub(now)
-	if until <= 0 && reconcileFailed(s) && s.Status.LastReconcileAttemptTime != nil {
+	switch {
+	case reconcileFailed(s) && s.Status.LastReconcileAttemptTime == nil:
+	case recovery:
+		until = max(until, minRetryDelay)
+	case until <= 0 && reconcileFailed(s):
 		until = max(retryAt(s, at).Sub(now), minRetryDelay)
 	}
 	if until > 0 && until < d {
@@ -264,11 +298,15 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 			pr := *out.PR
 			st.LastPR = &pr
 		}
-		cond := metav1.Condition{Type: v1alpha1.ConditionReady, ObservedGeneration: cur.Generation}
+		// The transition time comes from r.Now: recoveryAt counts from it.
+		cond := metav1.Condition{Type: v1alpha1.ConditionReady, ObservedGeneration: cur.Generation, LastTransitionTime: end}
 		if failed {
 			st.LastError = re.Error()
 			cond.Status = metav1.ConditionFalse
 			cond.Reason = reason(re.Stage)
+			if re.ReconcileRequired {
+				cond.Reason = reasonReconcileRequired
+			}
 			cond.Message = re.Error()
 		} else {
 			st.LastError = ""

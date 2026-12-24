@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/gjed/okf-operator/api/v1alpha1"
+	"github.com/gjed/okf-operator/internal/github"
+	"github.com/gjed/okf-operator/internal/plan"
 )
 
 // fakePipeline records jobs and answers with run.
@@ -470,5 +473,166 @@ func TestDeletedSourceLeavesStalenessGauge(t *testing.T) {
 	}
 	if _, ok := r.Tracker.proposed(ns + "/gone"); ok {
 		t.Fatal("pending merge of the deleted Source was kept")
+	}
+}
+
+// divergedPipeline fails every plan run with *planErr, flagged as the Runner
+// flags it, and every reconcile run while *fail is set.
+func divergedPipeline(planErr *error, fail *bool) *fakePipeline {
+	rn := &run{secrets: &github.Secrets{}}
+	return &fakePipeline{run: func(_ context.Context, job Job) (Outcome, error) {
+		switch {
+		case job.Mode == v1alpha1.ModePlan && *planErr != nil:
+			return Outcome{}, rn.fail(StagePlan, *planErr)
+		case job.Mode == v1alpha1.ModeReconcile && *fail:
+			return Outcome{}, rn.fail(StageWrite, fmt.Errorf("too many pages"))
+		}
+		*planErr = nil // a successful reconcile re-anchored the cursor
+		return Outcome{}, nil
+	}}
+}
+
+// divergedSource is a fresh Source, whose scheduled reconcile is a week away.
+func divergedSource(now time.Time) *v1alpha1.Source {
+	return newSource("api", "acme/api", "kb", now)
+}
+
+func TestPlanThatRequiresReconcileIsFollowedByIt(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	for name, err := range map[string]error{
+		"diverged":   fmt.Errorf("a...b is diverged: %w", plan.ErrDiverged),
+		"incomplete": fmt.Errorf("a...b lists 300 files: %w", plan.ErrIncomplete),
+	} {
+		t.Run(name, func(t *testing.T) {
+			planErr, fail := err, false
+			p := divergedPipeline(&planErr, &fail)
+			r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), divergedSource(now)), p, now)
+			if m, after := runAt(t, r, p, now); m != v1alpha1.ModePlan || after != minRetryDelay {
+				t.Fatalf("first run = %s, requeue %v, want plan, %v", m, after, minRetryDelay)
+			}
+			cond := apimeta.FindStatusCondition(getSource(t, r, "api").Status.Conditions, v1alpha1.ConditionReady)
+			if cond == nil || cond.Reason != reasonReconcileRequired || !cond.LastTransitionTime.Time.Equal(now) {
+				t.Fatalf("Ready = %+v", cond)
+			}
+			at := now.Add(minRetryDelay)
+			if m, _ := runAt(t, r, p, at); m != v1alpha1.ModeReconcile {
+				t.Fatalf("second run = %s, want reconcile", m)
+			}
+			if st := getSource(t, r, "api").Status; st.LastReconcileTime == nil || !st.LastReconcileTime.Time.Equal(at) {
+				t.Fatalf("status = %+v", st)
+			}
+			if m, after := runAt(t, r, p, at); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+				t.Fatalf("run after recovery = %s, requeue %v", m, after)
+			}
+		})
+	}
+}
+
+func TestOtherPlanFailuresDoNotReconcile(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	for name, err := range map[string]error{
+		"behind": fmt.Errorf("a...b is behind: %w (%w)", plan.ErrDiverged, plan.ErrBehind),
+		"other":  fmt.Errorf("502 Bad Gateway"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			planErr, fail := err, false
+			p := divergedPipeline(&planErr, &fail)
+			r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), divergedSource(now)), p, now)
+			if m, after := runAt(t, r, p, now); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+				t.Fatalf("first run = %s, requeue %v", m, after)
+			}
+			if m, _ := runAt(t, r, p, now.Add(time.Hour)); m != v1alpha1.ModePlan {
+				t.Fatalf("second run = %s, want plan", m)
+			}
+		})
+	}
+}
+
+// A failing recovery backs off like a failing scheduled reconcile, also with
+// the schedule disabled and across restarts, and a webhook meanwhile plans.
+func TestRecoveryBackoff(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	for name, every := range map[string]*metav1.Duration{"weekly": nil, "disabled": {}} {
+		t.Run(name, func(t *testing.T) {
+			planErr, fail := error(plan.ErrDiverged), true
+			p := divergedPipeline(&planErr, &fail)
+			src := divergedSource(now)
+			src.Spec.ReconcileInterval = every
+			c := newClient(t, knowledgeBase("kb", "acme/kb"), src)
+			r, _, _ := newReconciler(c, p, now)
+			runAt(t, r, p, now)
+			at := now
+			// The waits reach the cap and stay there past the weekly due time.
+			for _, hours := range []time.Duration{1, 1, 2, 4, 8, 16, 24, 24, 24, 24, 24, 24, 24, 24} {
+				wait := hours * time.Hour
+				if m, after := runAt(t, r, p, at); m != v1alpha1.ModeReconcile || after != DefaultRequeueInterval {
+					t.Fatalf("run at +%v = %s, requeue %v, want reconcile", at.Sub(now), m, after)
+				}
+				r, _, _ = newReconciler(c, p, now) // a restart
+				if m, after := runAt(t, r, p, at.Add(wait-time.Minute)); m != v1alpha1.ModePlan || after != time.Minute {
+					t.Fatalf("wait %v: run a minute early = %s, requeue %v", wait, m, after)
+				}
+				if m, _ := runAt(t, r, p, at.Add(wait-time.Second)); m != v1alpha1.ModePlan {
+					t.Fatalf("wait %v: run a second early = %s", wait, m)
+				}
+				at = at.Add(wait)
+			}
+		})
+	}
+}
+
+// A divergence after an earlier failed reconcile is recovered at once.
+func TestRecoveryIgnoresAttemptsBeforeTheFailure(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	planErr, fail := error(nil), true
+	p := divergedPipeline(&planErr, &fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	runAt(t, r, p, now)
+	runAt(t, r, p, now.Add(time.Minute)) // plan succeeds: Ready is True
+	planErr = plan.ErrDiverged
+	if _, after := runAt(t, r, p, now.Add(2*time.Minute)); after != minRetryDelay {
+		t.Fatalf("requeue = %v, want %v", after, minRetryDelay)
+	}
+	if m, _ := runAt(t, r, p, now.Add(3*time.Minute)); m != v1alpha1.ModeReconcile {
+		t.Fatalf("run = %s, want reconcile", m)
+	}
+}
+
+// A pending recovery must not spin while the KnowledgeBase is missing.
+func TestRecoveryWithoutKnowledgeBase(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	planErr, fail := error(plan.ErrDiverged), false
+	p := divergedPipeline(&planErr, &fail)
+	kb := knowledgeBase("kb", "acme/kb")
+	r, _, _ := newReconciler(newClient(t, kb, divergedSource(now)), p, now)
+	runAt(t, r, p, now)
+	if err := r.Client.Delete(context.Background(), kb); err != nil {
+		t.Fatal(err)
+	}
+	if _, after := runAt(t, r, p, now.Add(time.Second)); after != DefaultRequeueInterval {
+		t.Fatalf("requeue = %v, want the requeue interval", after)
+	}
+}
+
+// An old CRD drops the attempt time: a failing recovery alternates with plan
+// at the requeue interval instead of every second.
+func TestRecoveryWithoutAttemptTime(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	planErr, fail := error(plan.ErrDiverged), true
+	p := divergedPipeline(&planErr, &fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), divergedSource(now)), p, now)
+	drop := func() {
+		t.Helper()
+		src := getSource(t, r, "api")
+		src.Status.LastReconcileAttemptTime = nil
+		if err := r.Client.Status().Update(context.Background(), src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runAt(t, r, p, now)
+	runAt(t, r, p, now.Add(time.Second))
+	drop()
+	if m, after := runAt(t, r, p, now.Add(time.Hour)); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+		t.Fatalf("run = %s, requeue %v, want plan at the requeue interval", m, after)
 	}
 }

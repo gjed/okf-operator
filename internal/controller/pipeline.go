@@ -57,6 +57,8 @@ type Outcome struct {
 type RunError struct {
 	Stage string
 	Msg   string
+	// ReconcileRequired is true when only a reconcile run can get past the failure.
+	ReconcileRequired bool
 }
 
 func (e *RunError) Error() string { return e.Stage + ": " + e.Msg }

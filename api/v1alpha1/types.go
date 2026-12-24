@@ -94,7 +94,8 @@ type SourceSpec struct {
 	// +optional
 	RequeueInterval *metav1.Duration `json:"requeueInterval,omitempty"`
 	// ReconcileInterval is the time between two reconcile runs, weekly by
-	// default. 0s disables them.
+	// default. 0s disables the schedule; a plan run that requires a
+	// reconcile still starts one.
 	// +kubebuilder:default="168h"
 	// +optional
 	ReconcileInterval *metav1.Duration `json:"reconcileInterval,omitempty"`
