@@ -41,6 +41,12 @@ const (
 	// reasonReconcileRequired is the Ready reason of a plan run that only a
 	// reconcile run can get past.
 	reasonReconcileRequired = "ReconcileRequired"
+	// batchInterval is the time between two batches of a reconcile, which
+	// bounds the model bill of a Source.
+	//
+	// SIMPLIFIED: fixed, at most 12 batches an hour per Source. Upgrade path:
+	// a field in KnowledgeBase spec.limits.
+	batchInterval = 5 * time.Minute
 )
 
 // SourceReconciler runs Sources. Runs of Sources that share a knowledge repo
@@ -138,10 +144,22 @@ func recoveryAt(s *v1alpha1.Source) (time.Time, bool) {
 	return retryAt(s, since), true
 }
 
-// mode picks reconcile when one is due, else plan. A plan run that asks for a
-// reconcile makes it due whatever the schedule says. A failed reconcile is
-// followed by a plan run and retried at retryAt.
+// batchWait is how long the next batch of a reconcile still has to wait.
+func batchWait(s *v1alpha1.Source, now time.Time) time.Duration {
+	if s.Status.ReconcileProgress == nil || s.Status.LastReconcileAttemptTime == nil {
+		return 0
+	}
+	return s.Status.LastReconcileAttemptTime.Add(batchInterval).Sub(now)
+}
+
+// mode picks reconcile while one runs in batches, else when one is due, else
+// plan. A plan run that asks for a reconcile makes it due whatever the
+// schedule says. A failed reconcile is followed by a plan run and retried at
+// retryAt.
 func mode(s *v1alpha1.Source, now time.Time) string {
+	if s.Status.ReconcileProgress != nil {
+		return v1alpha1.ModeReconcile
+	}
 	if at, ok := recoveryAt(s); ok {
 		if now.Before(at) {
 			return v1alpha1.ModePlan
@@ -160,12 +178,15 @@ func mode(s *v1alpha1.Source, now time.Time) string {
 }
 
 // next is the requeue delay: the requeue interval, or less when the next
-// reconcile run, scheduled or asked for by plan, or the retry of a failed one
-// is due sooner. A recovery or a retry that is already due gets minRetryDelay.
+// batch, the next reconcile run, scheduled or asked for by plan, or the retry
+// of a failed one is due sooner. A recovery or a retry that is already due gets minRetryDelay.
 // After a failed reconcile without a recorded attempt time there is nothing to
 // back off from, so that delay would loop.
 func next(s *v1alpha1.Source, now time.Time) time.Duration {
 	d := requeueInterval(s)
+	if s.Status.ReconcileProgress != nil {
+		return min(d, max(batchWait(s, now), minRetryDelay))
+	}
 	at, recovery := recoveryAt(s)
 	if !recovery {
 		every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
@@ -208,6 +229,11 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		runErr := &RunError{Stage: StageKnowledgeBase, Msg: fmt.Sprintf("KnowledgeBase %s not found", kbKey.Name)}
 		// Not next: a due retry cannot run without the KnowledgeBase.
 		return ctrl.Result{RequeueAfter: requeueInterval(src)}, r.finish(ctx, src, v1alpha1.ModePlan, now, Outcome{}, runErr)
+	}
+
+	// A webhook or a restart must not start the next batch early.
+	if batchWait(src, now) > 0 {
+		return ctrl.Result{RequeueAfter: next(src, now)}, nil
 	}
 
 	lockKey := strings.ToLower(kb.Spec.Repository)
@@ -257,14 +283,12 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if out.Approved {
 		count(ctx, metricPRsApproved, "Knowledge PRs approved by the review App", "{pr}")
 	}
-	if out.Proposed {
-		if at, ok := r.Tracker.proposed(req.String()); ok {
+	// A run behind the source HEAD may not carry the pending merge.
+	if out.AtHead {
+		// Without a push the merge needed no page.
+		if at, ok := r.Tracker.proposed(req.String()); ok && out.Proposed {
 			seconds(ctx, metricMergeToPR, "Time from a source PR merge to the knowledge PR that carries it", r.Now().Sub(at))
 		}
-	} else if out.AtHead {
-		r.Tracker.proposed(req.String()) // nothing to propose: the merge needed no page
-	}
-	if out.AtHead {
 		r.Tracker.atHead(req.String(), src.Spec.Repository, r.Now())
 	}
 
@@ -272,8 +296,13 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if runErr != nil {
 		finishErr = runErr
 	}
+	lastBatch := src.Status.ReconcileProgress != nil && runErr == nil && out.Progress == nil
 	if err := r.finish(ctx, src, m, now, out, finishErr); err != nil {
 		return ctrl.Result{}, err
+	}
+	// Webhooks between batches ran no plan: run one now.
+	if lastBatch {
+		return ctrl.Result{RequeueAfter: minRetryDelay}, nil
 	}
 	// Re-read the schedule from the updated status.
 	return ctrl.Result{RequeueAfter: next(src, r.Now())}, nil
@@ -300,8 +329,16 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 			pr := *out.PR
 			st.LastPR = &pr
 		}
-		// A reconcile run that got past propose looked at every routed page.
-		st.DroppedPages = mergeDropped(st.DroppedPages, m == v1alpha1.ModeReconcile && out.AtHead, out)
+		st.DroppedPages = mergeDropped(st.DroppedPages, out)
+		partial := !failed && out.Progress != nil
+		if m == v1alpha1.ModeReconcile {
+			// A failed batch starts over, at the source HEAD.
+			st.ReconcileProgress = nil
+			if partial {
+				pr := *out.Progress
+				st.ReconcileProgress = &pr
+			}
+		}
 		// The transition time comes from r.Now: recoveryAt counts from it.
 		cond := metav1.Condition{Type: v1alpha1.ConditionReady, ObservedGeneration: cur.Generation, LastTransitionTime: end}
 		if failed {
@@ -317,7 +354,9 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 			cond.Status = metav1.ConditionTrue
 			cond.Reason = "RunSucceeded"
 			cond.Message = fmt.Sprintf("%s run succeeded", m)
-			if m == v1alpha1.ModeReconcile {
+			if partial {
+				cond.Message = fmt.Sprintf("%s batch succeeded, %d pages left", m, out.Progress.PagesLeft)
+			} else if m == v1alpha1.ModeReconcile {
 				t := metav1.NewTime(started)
 				st.LastReconcileTime = &t
 			}
@@ -325,8 +364,10 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 		apimeta.SetStatusCondition(&st.Conditions, cond)
 		if m == v1alpha1.ModeReconcile {
 			st.LastReconcileAttemptTime = &end
-			cond.Type = v1alpha1.ConditionReconciled
-			apimeta.SetStatusCondition(&st.Conditions, cond)
+			if !partial {
+				cond.Type = v1alpha1.ConditionReconciled
+				apimeta.SetStatusCondition(&st.Conditions, cond)
+			}
 		}
 		if err := r.Client.Status().Update(ctx, cur); err != nil {
 			return err
@@ -382,14 +423,15 @@ func eventNote(s string) string {
 }
 
 // mergeDropped is the dropped pages of a Source after a run: old updated with
-// the run's drops, sorted by path. With replace, the run looked at every
-// routed page after any repair, so only its own drops remain.
-func mergeDropped(old []v1alpha1.DroppedPage, replace bool, out Outcome) []v1alpha1.DroppedPage {
-	if replace {
-		old, out.RepairDropped = nil, nil
+// the run's drops, sorted by path. A reconcile looked at out.Examined after
+// any repair, so only its own drops remain there.
+func mergeDropped(old []v1alpha1.DroppedPage, out Outcome) []v1alpha1.DroppedPage {
+	prev := slices.Concat(old, out.RepairDropped)
+	if out.Examined != nil {
+		prev = slices.DeleteFunc(prev, func(d v1alpha1.DroppedPage) bool { return out.Examined.contains(d.Path) })
 	}
 	reasons := map[string]string{}
-	for _, d := range slices.Concat(old, out.RepairDropped, out.Dropped) {
+	for _, d := range slices.Concat(prev, out.Dropped) {
 		reasons[d.Path] = d.Reason
 	}
 	var pages []v1alpha1.DroppedPage
@@ -405,7 +447,8 @@ const maxEventPages = 5
 
 // droppedSummary names the run's dropped pages for its event.
 func droppedSummary(out Outcome) string {
-	pages := mergeDropped(nil, false, out)
+	out.Examined = nil // the event names the repair's drops too
+	pages := mergeDropped(nil, out)
 	if len(pages) == 0 {
 		return ""
 	}

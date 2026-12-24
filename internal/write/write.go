@@ -128,6 +128,10 @@ type Deps struct {
 	Logger           *slog.Logger
 }
 
+// ErrTooManyPages is returned by Run for a plan with more update and create
+// pages than Deps.MaxPages.
+var ErrTooManyPages = errors.New("no model call made")
+
 // DecodePlan reads one plan document of version 1 (from plan) or 2 (from
 // reconcile). Unknown keys, other versions and a reconcile object that does
 // not match the version or the pages fail.
@@ -270,7 +274,7 @@ func Run(ctx context.Context, p *plan.Plan, d Deps) (*Report, error) {
 		}
 	}
 	if len(jobs) > d.MaxPages {
-		return nil, fmt.Errorf("plan has %d update and create pages, over --max-pages %d: no model call made", len(jobs), d.MaxPages)
+		return nil, fmt.Errorf("plan has %d update and create pages, over --max-pages %d: %w", len(jobs), d.MaxPages, ErrTooManyPages)
 	}
 	if len(jobs) == 0 {
 		slices.SortFunc(rep.Pages, func(a, b PageResult) int { return strings.Compare(a.Path, b.Path) })
