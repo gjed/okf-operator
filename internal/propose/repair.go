@@ -72,7 +72,8 @@ type Repaired struct {
 // It reads no cursor and writes none. Everything it can refuse (the range of
 // the PR body, the plan's pages) is checked before the first write, and the
 // branch only moves as a fast-forward of H, so a push that landed meanwhile
-// fails the repair.
+// fails the repair. When only the PR body edit fails, after that push, Repair
+// returns the Repaired value along with the error.
 func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 	pull := in.Pull
 	from, to, err := PRRange(pull.Body)
@@ -115,7 +116,7 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 	in.Logger.InfoContext(ctx, "bot PR repaired: default branch merged in", "source", in.Source, "pr", pull.Number,
 		"commit", out.Head, "conflicts", len(conflicts), "regenerated", len(files))
 	if _, err := in.Knowledge.EditPR(ctx, pull.Number, appendSection(pull.Body, repairNote(in.DefBranch, in.DefHead, from, to, conflicts, rep))); err != nil {
-		return nil, err
+		return out, err
 	}
 	return out, nil
 }
