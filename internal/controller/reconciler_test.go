@@ -149,23 +149,128 @@ func TestWeeklyReconcileRunsReconcileNotPlan(t *testing.T) {
 		t.Fatalf("RequeueAfter = %v", res.RequeueAfter)
 	}
 
-	// The requeue shortens to the next reconcile when it is due sooner, and
-	// a failed reconcile is retried in reconcile mode.
+	// The requeue shortens to the next reconcile when it is due sooner.
 	r.Now = func() time.Time { return now.Add(7*24*time.Hour - 5*time.Minute) }
 	if res, _ = r.Reconcile(context.Background(), request("api")); res.RequeueAfter != 5*time.Minute {
 		t.Fatalf("RequeueAfter = %v, want 5m", res.RequeueAfter)
 	}
-	p.run = func(context.Context, Job) (Outcome, error) {
-		return Outcome{}, &RunError{Stage: StageReconcile, Msg: "x"}
-	}
-	r.Now = func() time.Time { return now.Add(7 * 24 * time.Hour) }
-	for range 2 {
-		if _, err := r.Reconcile(context.Background(), request("api")); err != nil {
-			t.Fatal(err)
+}
+
+// failingReconcile fails every reconcile run while *fail is set.
+func failingReconcile(fail *bool) *fakePipeline {
+	return &fakePipeline{run: func(_ context.Context, job Job) (Outcome, error) {
+		if *fail && job.Mode == v1alpha1.ModeReconcile {
+			return Outcome{}, &RunError{Stage: StageReconcile, Msg: "x"}
 		}
+		return Outcome{}, nil
+	}}
+}
+
+// runAt runs Source api at the given time and returns the mode and requeue.
+func runAt(t *testing.T, r *SourceReconciler, p *fakePipeline, at time.Time) (string, time.Duration) {
+	t.Helper()
+	r.Now = func() time.Time { return at }
+	res, err := r.Reconcile(context.Background(), request("api"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := p.modes(); got[len(got)-1] != v1alpha1.ModeReconcile || got[len(got)-2] != v1alpha1.ModeReconcile {
-		t.Fatalf("modes = %v, want a retried reconcile", got)
+	modes := p.modes()
+	return modes[len(modes)-1], res.RequeueAfter
+}
+
+func TestFailedReconcileIsFollowedByPlan(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	fail := true
+	p := failingReconcile(&fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	if m, after := runAt(t, r, p, now); m != v1alpha1.ModeReconcile || after != DefaultRequeueInterval {
+		t.Fatalf("first run = %s, requeue %v", m, after)
+	}
+	if m, _ := runAt(t, r, p, now); m != v1alpha1.ModePlan {
+		t.Fatalf("run after a failed reconcile = %s, want plan", m)
+	}
+}
+
+func TestFailedReconcileBackoff(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	fail := true
+	p := failingReconcile(&fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	at := now
+	for _, hours := range []time.Duration{1, 1, 2, 4, 8, 16, 24, 24} {
+		wait := hours * time.Hour
+		if m, _ := runAt(t, r, p, at); m != v1alpha1.ModeReconcile {
+			t.Fatalf("run at +%v = %s, want reconcile", at.Sub(now), m)
+		}
+		if m, after := runAt(t, r, p, at.Add(wait-time.Minute)); m != v1alpha1.ModePlan || after != time.Minute {
+			t.Fatalf("wait %v: run a minute early = %s, requeue %v", wait, m, after)
+		}
+		if m, _ := runAt(t, r, p, at.Add(wait-time.Second)); m != v1alpha1.ModePlan {
+			t.Fatalf("wait %v: run a second early = %s", wait, m)
+		}
+		at = at.Add(wait)
+	}
+}
+
+// A retry that is due before any plan ran still lets plan go first.
+func TestDueRetryRunsPlanFirst(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	fail := true
+	p := failingReconcile(&fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	runAt(t, r, p, now)
+	later := now.Add(48 * time.Hour) // as after a restart
+	if m, after := runAt(t, r, p, later); m != v1alpha1.ModePlan || after != time.Second {
+		t.Fatalf("first run = %s, requeue %v, want plan, 1s", m, after)
+	}
+	if m, _ := runAt(t, r, p, later.Add(time.Second)); m != v1alpha1.ModeReconcile {
+		t.Fatalf("second run = %s, want reconcile", m)
+	}
+}
+
+// A due retry must not spin while the KnowledgeBase is missing.
+func TestDueRetryWithoutKnowledgeBase(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	fail := true
+	p := failingReconcile(&fail)
+	kb := knowledgeBase("kb", "acme/kb")
+	r, _, _ := newReconciler(newClient(t, kb, newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	runAt(t, r, p, now)
+	if err := r.Client.Delete(context.Background(), kb); err != nil {
+		t.Fatal(err)
+	}
+	if _, after := runAt(t, r, p, now.Add(48*time.Hour)); after != DefaultRequeueInterval {
+		t.Fatalf("requeue = %v, want the requeue interval", after)
+	}
+}
+
+func TestReconcileFailureStaysInStatus(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	fail := true
+	p := failingReconcile(&fail)
+	r, _, _ := newReconciler(newClient(t, knowledgeBase("kb", "acme/kb"), newSource("api", "acme/api", "kb", now.Add(-7*24*time.Hour))), p, now)
+	runAt(t, r, p, now)
+	runAt(t, r, p, now.Add(time.Minute))
+	runAt(t, r, p, now.Add(2*time.Minute))
+	st := getSource(t, r, "api").Status
+	cond := apimeta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReconciled)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "ReconcileFailed" || cond.Message != "reconcile: x" {
+		t.Fatalf("Reconciled = %+v", cond)
+	}
+	if !apimeta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReady) || st.LastError != "" ||
+		st.LastReconcileTime != nil || st.LastReconcileAttemptTime == nil || !st.LastReconcileAttemptTime.Time.Equal(now) {
+		t.Fatalf("status = %+v", st)
+	}
+
+	fail = false
+	retried := now.Add(time.Hour)
+	if m, _ := runAt(t, r, p, retried); m != v1alpha1.ModeReconcile {
+		t.Fatalf("retry = %s", m)
+	}
+	st = getSource(t, r, "api").Status
+	if !apimeta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReconciled) ||
+		st.LastReconcileTime == nil || !st.LastReconcileTime.Time.Equal(retried) {
+		t.Fatalf("status after success = %+v", st)
 	}
 }
 
@@ -180,6 +285,19 @@ func TestReconcileIntervalZeroDisables(t *testing.T) {
 	}
 	if got := p.modes(); len(got) != 1 || got[0] != v1alpha1.ModePlan {
 		t.Fatalf("modes = %v", got)
+	}
+
+	// Nor is a failed reconcile retried.
+	cur := getSource(t, r, "api")
+	cur.Status.LastReconcileAttemptTime = &metav1.Time{Time: now.Add(-48 * time.Hour)}
+	apimeta.SetStatusCondition(&cur.Status.Conditions, metav1.Condition{
+		Type: v1alpha1.ConditionReconciled, Status: metav1.ConditionFalse, Reason: "ReconcileFailed",
+	})
+	if err := r.Client.Status().Update(context.Background(), cur); err != nil {
+		t.Fatal(err)
+	}
+	if m, after := runAt(t, r, p, now); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+		t.Fatalf("run = %s, requeue %v", m, after)
 	}
 }
 
