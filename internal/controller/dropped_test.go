@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gjed/okf-operator/api/v1alpha1"
 )
@@ -127,5 +128,15 @@ func TestRunnerRecordsDropsWhenTheRepairNoteFails(t *testing.T) {
 	}
 	if want := []v1alpha1.DroppedPage{{Path: runPagePath, Reason: "over_budget"}}; !slices.Equal(st.DroppedPages, want) {
 		t.Fatalf("droppedPages = %+v", st.DroppedPages)
+	}
+}
+
+func TestEventNote(t *testing.T) {
+	long := "x" + strings.Repeat("é", 600)
+	if got := eventNote(long); len(got) != 1023 || !utf8.ValidString(got) || !strings.HasPrefix(long, got) {
+		t.Errorf("eventNote cut to %d bytes: %q", len(got), got)
+	}
+	if got := eventNote("short"); got != "short" {
+		t.Errorf("eventNote(short) = %q", got)
 	}
 }
