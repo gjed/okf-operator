@@ -42,6 +42,11 @@ type Deps struct {
 	Tree         TreeLister
 	KnowledgeDir string
 	Logger       *slog.Logger
+	// MaxPages ends the plan before it holds more update and create pages than
+	// this and counts the rest in PagesLeft; 0 means no limit.
+	MaxPages int
+	// After leaves out the pages up to and including this path.
+	After string
 }
 
 // reserved are OKF filenames that are never concept pages.
@@ -135,10 +140,15 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	counted := 0
 	for _, path := range slices.Sorted(maps.Keys(pages)) {
 		pg := pages[path]
 		m := routed[path]
 		if len(m.SourcePaths) == 0 {
+			// Candidates are listed by the first batch only.
+			if d.After != "" {
+				continue
+			}
 			if pg.exists && noneExist(pg.prov.SourcePaths, atTo) {
 				p.Reconcile.DeletionCandidates = append(p.Reconcile.DeletionCandidates, plan.DeletionCandidate{
 					Path: path, SourceSHA: pg.prov.SourceSHA, SourcePaths: sorted(pg.prov.SourcePaths),
@@ -149,12 +159,24 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 			}
 			continue
 		}
+		if path <= d.After {
+			continue
+		}
 		entry, err := selectPage(path, pg, m, src, p.To, compare)
 		if err != nil {
 			return nil, err
 		}
 		if entry == nil {
 			continue
+		}
+		// A missing page costs no model call, as in write.
+		calls := entry.page.State != plan.StateMissing
+		if p.Reconcile.PagesLeft > 0 || calls && d.MaxPages > 0 && counted == d.MaxPages {
+			p.Reconcile.PagesLeft++
+			continue
+		}
+		if calls {
+			counted++
 		}
 		p.Pages = append(p.Pages, entry.page)
 		p.Reconcile.Pages = append(p.Reconcile.Pages, entry.rp)

@@ -91,21 +91,25 @@ func (f *fixture) compare(base, status string, files ...map[string]any) {
 	f.fake.SetCompare(testSource, base, f.head, b)
 }
 
-func (f *fixture) build(ctx context.Context) (*plan.Plan, error) {
+func (f *fixture) build(ctx context.Context, opts ...func(*Deps)) (*plan.Plan, error) {
 	f.t.Helper()
 	p, err := github.NewProvider(github.Config{APIURL: f.fake.APIURL(), Token: "ghp_test0123456789"},
 		github.ReadContents(testSource, testKB), &github.Secrets{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return Build(ctx, testSource, "", Deps{
+	d := Deps{
 		Routing:      f.rm,
 		Cursor:       cursor.Reader{Clients: p, KnowledgeRepo: testKB},
 		Differ:       plan.GitHubDiffer{Clients: p},
 		Tree:         GitHubTree{Clients: p},
 		KnowledgeDir: f.dir,
 		Logger:       slog.New(slog.DiscardHandler),
-	})
+	}
+	for _, o := range opts {
+		o(&d)
+	}
+	return Build(ctx, testSource, "", d)
 }
 
 // generated is a page written by an earlier run at sha from paths.
@@ -406,5 +410,78 @@ func TestTelemetry(t *testing.T) {
 	}
 	if !reflect.DeepEqual(counters, wantCounters) {
 		t.Errorf("counters = %v, want %v", counters, wantCounters)
+	}
+}
+
+func TestPageLimit(t *testing.T) {
+	f := newFixture(t, `version: 1
+sources:
+  - repo: acme/api
+    bundle: product
+    routes:
+      - page: product/a.md
+        type: concept
+        paths: ["a/**"]
+      - page: product/b.md
+        paths: ["b/**"]
+      - page: product/c.md
+        type: concept
+        paths: ["c/**"]
+      - page: product/d.md
+        paths: ["d/**"]
+      - page: product/e.md
+        type: concept
+        paths: ["e/**"]
+      - page: product/f.md
+        paths: ["f/**"]
+`, "a/x.go", "b/x.go", "c/x.go", "d/x.go", "e/x.go", "f/x.go")
+	// a, c and e are created; b, d and f are missing and cost no model call.
+	f.page("product/old.md", generated(testSource, f.head, "gone.go"))
+	paths := func(p *plan.Plan) (out []string) {
+		for _, pg := range p.Pages {
+			out = append(out, strings.TrimSuffix(strings.TrimPrefix(pg.Path, "product/"), ".md"))
+		}
+		return out
+	}
+	encode := func(p *plan.Plan) string {
+		var b bytes.Buffer
+		if err := plan.Encode(&b, p); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	whole, err := f.build(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		max        int
+		after      string
+		pages      string
+		left       int
+		candidates int
+	}{
+		{0, "", "a b c d e f", 0, 1},
+		{3, "", "a b c d e f", 0, 1},
+		{2, "", "a b c d", 2, 1},
+		{1, "", "a b", 4, 1},
+		{1, "product/b.md", "c d", 2, 0},
+		{2, "product/d.md", "e f", 0, 0},
+		{2, "product/f.md", "", 0, 0},
+	} {
+		p, err := f.build(t.Context(), func(d *Deps) { d.MaxPages, d.After = tc.max, tc.after })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(paths(p), " "); got != tc.pages || p.Reconcile.PagesLeft != tc.left ||
+			len(p.Reconcile.Pages) != len(p.Pages) || len(p.Reconcile.DeletionCandidates) != tc.candidates {
+			t.Errorf("max %d after %q: pages %q, left %d, candidates %d", tc.max, tc.after, got, p.Reconcile.PagesLeft, len(p.Reconcile.DeletionCandidates))
+		}
+		if tc.max == 3 && encode(p) != encode(whole) {
+			t.Errorf("a plan within the limit changed:\n%s", encode(p))
+		}
+	}
+	if strings.Contains(encode(whole), "pages_left") {
+		t.Errorf("a complete plan carries pages_left:\n%s", encode(whole))
 	}
 }

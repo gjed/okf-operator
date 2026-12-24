@@ -76,6 +76,9 @@ type Reconcile struct {
 	Cursor             string              `json:"cursor"`
 	Pages              []ReconcilePage     `json:"pages"`
 	DeletionCandidates []DeletionCandidate `json:"deletion_candidates"`
+	// PagesLeft counts the pages a page limit left to a later batch. A plan
+	// with pages left is partial: propose leaves the cursor where it is.
+	PagesLeft int `json:"pages_left,omitzero"`
 }
 
 // ReconcilePage says why a page is planned and what write sends as evidence:
