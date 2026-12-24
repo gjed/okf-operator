@@ -49,6 +49,17 @@ func limits(kb *v1alpha1.KnowledgeBase) (maxPages, maxTokensPerPage int) {
 	return cmp.Or(int(l.MaxPages), DefaultMaxPages), cmp.Or(int(l.MaxTokensPerPage), DefaultMaxTokensPerPage)
 }
 
+// droppedPages are the pages rep dropped.
+func droppedPages(rep *write.Report) []v1alpha1.DroppedPage {
+	var out []v1alpha1.DroppedPage
+	for _, pg := range rep.Pages {
+		if pg.Result == write.ResultDropped {
+			out = append(out, v1alpha1.DroppedPage{Path: pg.Path, Reason: pg.Reason})
+		}
+	}
+	return out
+}
+
 // Runner is the in-process Pipeline: it calls the stage packages directly,
 // never the CLI.
 //
@@ -311,6 +322,7 @@ func (r *run) pipeline(ctx context.Context) error {
 	differ := plan.GitHubDiffer{Clients: srcRead}
 	if h.dirty {
 		repairDir := ""
+		var dropped []v1alpha1.DroppedPage
 		defer func() {
 			if repairDir != "" {
 				_ = os.RemoveAll(repairDir)
@@ -327,7 +339,11 @@ func (r *run) pipeline(ctx context.Context) error {
 					if err := r.Checkout.Checkout(ctx, kbRead, r.kbRepo, h.defHead, repairDir); err != nil {
 						return nil, err
 					}
-					return r.regenerate(ctx, rm, differ, writerKey, repairDir, conflicts, from, to)
+					rg, err := r.regenerate(ctx, rm, differ, writerKey, repairDir, conflicts, from, to)
+					if err == nil {
+						dropped = droppedPages(rg.Report)
+					}
+					return rg, err
 				},
 			})
 			return rep, err
@@ -335,6 +351,7 @@ func (r *run) pipeline(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		r.out.RepairDropped = dropped
 		if err := r.dismissSuperseded(ctx, h.pull, rep.Head); err != nil {
 			return err
 		}
@@ -393,6 +410,7 @@ func (r *run) pipeline(ctx context.Context) error {
 		return err
 	}
 	r.out.Cursor, r.out.AtHead = p.From, true
+	r.out.Dropped = droppedPages(rep)
 	if res.CursorAdvanced {
 		r.out.Cursor = res.To
 	}

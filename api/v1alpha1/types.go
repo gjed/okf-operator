@@ -139,6 +139,14 @@ const (
 	ConditionReconciled = "Reconciled"
 )
 
+// DroppedPage is a page a run left as it was.
+type DroppedPage struct {
+	// Path is the page in the knowledge repo.
+	Path string `json:"path"`
+	// Reason is the drop reason of the write report.
+	Reason string `json:"reason"`
+}
+
 // SourceStatus is what the last runs did. The cursor itself lives on the
 // knowledge repo's kb-state branch; LastCursor is informational.
 type SourceStatus struct {
@@ -171,6 +179,12 @@ type SourceStatus struct {
 	// not, finished. The retry of a failed one is counted from it.
 	// +optional
 	LastReconcileAttemptTime *metav1.Time `json:"lastReconcileAttemptTime,omitempty"`
+	// DroppedPages are the pages runs dropped. A successful reconcile run
+	// replaces the list; other runs only add and update entries.
+	// +optional
+	// +listType=map
+	// +listMapKey=path
+	DroppedPages []DroppedPage `json:"droppedPages,omitempty"`
 }
 
 // Source is one source repository the controller keeps a knowledge base in

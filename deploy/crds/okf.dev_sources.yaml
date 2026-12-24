@@ -153,6 +153,27 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              droppedPages:
+                description: |-
+                  DroppedPages are the pages runs dropped. A successful reconcile run
+                  replaces the list; other runs only add and update entries.
+                items:
+                  description: DroppedPage is a page a run left as it was.
+                  properties:
+                    path:
+                      description: Path is the page in the knowledge repo.
+                      type: string
+                    reason:
+                      description: Reason is the drop reason of the write report.
+                      type: string
+                  required:
+                  - path
+                  - reason
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - path
+                x-kubernetes-list-type: map
               lastCursor:
                 description: |-
                   LastCursor is the commit the cursor held after the last successful run.

@@ -164,8 +164,16 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 | `lastError`                | The redacted error of the last run, empty after a success                                                                     |
 | `lastReconcileTime`        | When the last successful reconcile run started                                                                                |
 | `lastReconcileAttemptTime` | When the last reconcile run, successful or not, finished                                                                      |
+| `droppedPages`             | Path and drop reason of the pages runs left as they were, see below                                                           |
 
 `lastCursor` is informational: every run reads the cursor from `kb-state`. Every run also records a `RunSucceeded` or `RunFailed` event on the `Source`.
+
+`droppedPages` lists the pages `write` dropped, for any [reason](write.md#report), so that a page dropped on every run does not go stale unnoticed. The bot PR body names them too, but a run that changes nothing else opens no PR. Drops alone leave `Ready` `True`. The run's event names up to five of them.
+
+- A run records its drops once `propose` succeeded, even when it fails later. A run that fails before that leaves the list alone, because the next run plans the same pages again.
+- A successful reconcile looks at every routed page, so its drops replace the list. This is the only way an entry is removed, so with `reconcileInterval: 0s` entries stay until a recovery reconcile.
+- A `plan` run sees only its range, so it adds and updates entries and removes none. A later `plan` run that updates a listed page does not make it current: the dropped files stay out of its `routed_paths` until a reconcile sends them.
+- A conflicting page of a bot PR that the [repair](state.md#repairing-a-bot-pr) drops keeps the default branch's version and is added to the list once the repair is pushed. In a reconcile run, the reconcile's own result for the page replaces it.
 
 Failure stages: `knowledgebase`, `credentials`, `declined`, `checkout`, `routing`, `repair`, `plan`, `reconcile`, `write`, `propose`, `gate`, `review`, `approve`, `dismiss`.
 
