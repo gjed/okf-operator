@@ -42,6 +42,21 @@ type Identity struct {
 	Model Model `json:"model"`
 }
 
+// Limits bound one write and review run. An unset field takes its default.
+type Limits struct {
+	// MaxPages is the most update and create pages in one run.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=10
+	// +optional
+	MaxPages int32 `json:"maxPages,omitempty"`
+	// MaxTokensPerPage is the most model tokens for one page, for write and
+	// for review.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=16000
+	// +optional
+	MaxTokensPerPage int32 `json:"maxTokensPerPage,omitempty"`
+}
+
 // KnowledgeBaseSpec is a knowledge repository and the credentials that write
 // and review it.
 type KnowledgeBaseSpec struct {
@@ -54,6 +69,9 @@ type KnowledgeBaseSpec struct {
 	Reviewer Identity `json:"reviewer"`
 	// WebhookSecretRef names a Secret whose secret verifies GitHub webhooks.
 	WebhookSecretRef SecretRef `json:"webhookSecretRef"`
+	// Limits bound the model work of one run.
+	// +optional
+	Limits *Limits `json:"limits,omitempty"`
 }
 
 // KnowledgeBase is one knowledge repository kept in sync by the controller.
