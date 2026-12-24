@@ -65,6 +65,7 @@ In a `plan` run, `routed_paths` never gains a file the page has not seen. A drop
 - A file removed in the skipped range leaves `routed_paths` too: whole files cannot show a deletion, so the page may still describe it.
 - A page without `routed_paths` is not protected: a dropped change to it is lost after a later update. To force a refresh, remove its `source_sha` so that `reconcile` backfills it.
 - A create records its `source_paths` even if an earlier create of the page was dropped.
+- A left-out file that cannot be sent whole, because it is binary or over 64 KiB, makes every `reconcile` drop the whole page with `file_unavailable`. The page's other dropped changes are never applied while the file stays that way.
 
 Other frontmatter keys keep their order and values. In a `plan` run, a reply that matches the current page apart from these keys counts as unchanged and the file is not touched. A reconcile plan re-stamps such a page instead, see [Reconcile plans](#reconcile-plans).
 
