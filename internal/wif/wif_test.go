@@ -242,3 +242,28 @@ func TestExchangeCancelled(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }
+
+func TestFailedRefreshServesTheCachedToken(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, n int) {
+		if n == 1 {
+			lasting(3600)(w, n)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	start := f.now
+	first := token(t, f, block)
+	for _, at := range []time.Duration{3480 * time.Second, 3569 * time.Second} {
+		f.now = start.Add(at)
+		if got := token(t, f, block); got != first {
+			t.Fatalf("token at %s = %s, want the cached %s", at, got, first)
+		}
+	}
+	if len(f.bodies) != 2 {
+		t.Fatalf("%d exchanges, want the failed one not retried", len(f.bodies))
+	}
+	f.now = start.Add(3570 * time.Second)
+	if _, err := f.Token(context.Background(), block, f.secret); err == nil {
+		t.Fatal("want the exchange error when the token is about to expire")
+	}
+}
