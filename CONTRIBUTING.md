@@ -7,7 +7,7 @@ Usage is in the [README](README.md). This page covers working on the code.
 - Go 1.26 or newer (the module pins the `go1.27.4` toolchain)
 - [golangci-lint](https://golangci-lint.run/usage/install/) v2 (CI uses v2.15.0)
 - [pre-commit](https://pre-commit.com/)
-- Node.js 22.14+ and [pnpm](https://pnpm.io/) 12, only for the release tooling in `package.json`
+- Node.js 26.13+ and [pnpm](https://pnpm.io/) 12, only for the release tooling in `package.json`
 - Docker, to build the image
 - [Helm](https://helm.sh/docs/intro/install/) 4, to lint and render the chart in `deploy/chart`
 
