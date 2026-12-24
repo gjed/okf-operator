@@ -28,7 +28,8 @@ func record(ctx context.Context, p *plan.Plan) {
 		byReason[rp.Reason]++
 	}
 	reanchors := 0
-	if p.Reconcile.Cursor == plan.CursorDiverged {
+	// Batches of one reconcile re-anchor once, with the last one.
+	if p.Reconcile.Cursor == plan.CursorDiverged && p.Reconcile.PagesLeft == 0 {
 		reanchors = 1
 	}
 
