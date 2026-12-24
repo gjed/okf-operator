@@ -133,7 +133,8 @@ func mode(s *v1alpha1.Source, now time.Time) string {
 
 // next is the requeue delay: the requeue interval, or less when the next
 // reconcile run or the retry of a failed one is due sooner. A retry that is
-// already due gets minRetryDelay.
+// already due gets minRetryDelay. Without a recorded attempt time there is no
+// retry to schedule, so that delay would loop.
 func next(s *v1alpha1.Source, now time.Time) time.Duration {
 	d := requeueInterval(s)
 	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
@@ -141,11 +142,9 @@ func next(s *v1alpha1.Source, now time.Time) time.Duration {
 		return d
 	}
 	at := reconcileBase(s).Add(every)
-	var until time.Duration
-	if reconcileFailed(s) {
+	until := at.Sub(now)
+	if until <= 0 && reconcileFailed(s) && s.Status.LastReconcileAttemptTime != nil {
 		until = max(retryAt(s, at).Sub(now), minRetryDelay)
-	} else {
-		until = at.Sub(now)
 	}
 	if until > 0 && until < d {
 		return until
