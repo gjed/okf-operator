@@ -31,7 +31,7 @@ Defines `okf-operator controller`: the Kubernetes operator that runs the pipelin
 
 ### Requirement: Source status
 
-`Source` status SHALL carry a `Ready` condition, the last run time and mode, the last cursor seen, the last PR, the last error and the last reconcile time. The controller SHALL never read the cursor from status.
+`Source` status SHALL carry a `Ready` condition, the last run time and mode, the last cursor seen, the last PR, the last error, the last successful reconcile time and the last reconcile attempt time. It SHALL carry a `Reconciled` condition that only a reconcile run changes: `False` with the failed stage as reason and the redacted error as message after a failed one, `True` after a successful one. The controller SHALL never read the cursor from status.
 
 #### Scenario: Successful run status
 
@@ -43,14 +43,29 @@ Defines `okf-operator controller`: the Kubernetes operator that runs the pipelin
 - **WHEN** a run fails in `write`
 - **THEN** `Ready` is `False` with reason `WriteFailed`, `lastError` holds the redacted error, a Warning event is recorded, and the cursor on `kb-state` is unchanged
 
+#### Scenario: Failed reconcile stays visible
+
+- **WHEN** a reconcile run fails in `reconcile` and the following `plan` run succeeds
+- **THEN** `Ready` is `True`, `Reconciled` is still `False` with reason `ReconcileFailed` and the error, `lastReconcileAttemptTime` is when the reconcile run finished and `lastReconcileTime` is unchanged
+
+#### Scenario: Reconcile recovers
+
+- **WHEN** a later reconcile run succeeds
+- **THEN** `Reconciled` is `True` and `lastReconcileTime` is updated
+
 ### Requirement: Level-triggered runs
 
-A webhook SHALL only enqueue a `Source`. Every run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a requeue after the smaller of the requeue interval and the time to the next reconcile run.
+A webhook SHALL only enqueue a `Source`. Every run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a positive requeue no longer than the requeue interval and no longer than the time to the next scheduled reconcile or reconcile retry, with a minimum of one second for a pending retry.
 
 #### Scenario: Periodic requeue without webhook
 
 - **WHEN** a `Source` with `requeueInterval: 1m` exists and no webhook arrives
 - **THEN** the controller runs it again after about one minute
+
+#### Scenario: Retry already due
+
+- **WHEN** a failed reconcile's retry is due and a run ends without having run it
+- **THEN** the requeue delay is one second
 
 ### Requirement: Webhook receiver
 
@@ -87,7 +102,7 @@ The receiver SHALL enqueue only for `push` to the default branch and `pull_reque
 
 ### Requirement: Run order
 
-A run SHALL repair the open bot PR, if any, then materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, load the routing map from the default branch, and call in order `plan.Build` (or `reconcile.Build` when the reconcile interval is due), `write.Run` and `propose.Run`.
+A run SHALL repair the open bot PR, if any, then materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, load the routing map from the default branch, and call in order `plan.Build` (or `reconcile.Build` when a reconcile run is due), `write.Run` and `propose.Run`.
 
 #### Scenario: Open bot PR
 
@@ -261,3 +276,22 @@ A run that moved no head and pushes nothing SHALL only gate the head again, with
 
 - **WHEN** the controller restarted after the PR head was pushed and a run updates its branch
 - **THEN** the head is not gated, reviewed or approved
+
+### Requirement: Failed reconcile backoff
+
+After a failed reconcile run, at any stage, the next run of that `Source` SHALL be a `plan` run, and the reconcile SHALL be retried after a backoff derived from status: the time the reconcile was overdue when the attempt finished, at least the requeue interval and at most 24h. A reconcile interval of `0s` SHALL disable retries too.
+
+#### Scenario: Plan follows a failed reconcile
+
+- **WHEN** a due reconcile fails and the `Source` is run again, by webhook or requeue
+- **THEN** that run is a `plan` run, even when the retry is already due
+
+#### Scenario: Retry after the backoff
+
+- **WHEN** a reconcile with `requeueInterval: 1h` fails for the first time
+- **THEN** runs in the next hour are `plan` runs and the first run after it is a reconcile
+
+#### Scenario: Backoff grows to the cap
+
+- **WHEN** the reconcile keeps failing
+- **THEN** the waits are 1h, 1h, 2h, 4h, 8h, 16h and then 24h each
