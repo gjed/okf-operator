@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -298,6 +300,8 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 			pr := *out.PR
 			st.LastPR = &pr
 		}
+		// A reconcile run that got past propose looked at every routed page.
+		st.DroppedPages = mergeDropped(st.DroppedPages, m == v1alpha1.ModeReconcile && out.AtHead, out)
 		// The transition time comes from r.Now: recoveryAt counts from it.
 		cond := metav1.Condition{Type: v1alpha1.ConditionReady, ObservedGeneration: cur.Generation, LastTransitionTime: end}
 		if failed {
@@ -335,7 +339,7 @@ func (r *SourceReconciler) finish(ctx context.Context, src *v1alpha1.Source, m s
 	}
 	if r.Recorder != nil {
 		if failed {
-			r.Recorder.Eventf(src, nil, corev1.EventTypeWarning, "RunFailed", "Run", "%s run failed at %s", m, re.Error())
+			r.Recorder.Eventf(src, nil, corev1.EventTypeWarning, "RunFailed", "Run", "%s run failed at %s%s", m, re.Error(), droppedSummary(out))
 		} else {
 			r.Recorder.Eventf(src, nil, corev1.EventTypeNormal, "RunSucceeded", "Run", "%s run succeeded%s", m, summary(out))
 		}
@@ -362,7 +366,46 @@ func summary(out Outcome) string {
 	if out.Dismissed > 0 {
 		fmt.Fprintf(&b, ", %d approval(s) dismissed", out.Dismissed)
 	}
+	b.WriteString(droppedSummary(out))
 	return b.String()
+}
+
+// mergeDropped is the dropped pages of a Source after a run: old updated with
+// the run's drops, sorted by path. With replace, the run looked at every
+// routed page after any repair, so only its own drops remain.
+func mergeDropped(old []v1alpha1.DroppedPage, replace bool, out Outcome) []v1alpha1.DroppedPage {
+	if replace {
+		old, out.RepairDropped = nil, nil
+	}
+	reasons := map[string]string{}
+	for _, d := range slices.Concat(old, out.RepairDropped, out.Dropped) {
+		reasons[d.Path] = d.Reason
+	}
+	var pages []v1alpha1.DroppedPage
+	for _, p := range slices.Sorted(maps.Keys(reasons)) {
+		pages = append(pages, v1alpha1.DroppedPage{Path: p, Reason: reasons[p]})
+	}
+	return pages
+}
+
+// maxEventPages is how many dropped pages an event names: the API server
+// rejects a note over 1 kB.
+const maxEventPages = 5
+
+// droppedSummary names the run's dropped pages for its event.
+func droppedSummary(out Outcome) string {
+	pages := mergeDropped(nil, false, out)
+	if len(pages) == 0 {
+		return ""
+	}
+	var names []string
+	for _, p := range pages[:min(len(pages), maxEventPages)] {
+		names = append(names, fmt.Sprintf("%s (%s)", p.Path, p.Reason))
+	}
+	if more := len(pages) - len(names); more > 0 {
+		names = append(names, fmt.Sprintf("and %d more", more))
+	}
+	return ", dropped " + strings.Join(names, ", ")
 }
 
 // reason turns a stage into a condition reason: write -> WriteFailed.

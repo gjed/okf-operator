@@ -47,6 +47,10 @@ type Outcome struct {
 	Proposed bool
 	// Approved is true when the review App approved the PR.
 	Approved bool
+	// Dropped are the pages write dropped, once propose succeeded.
+	Dropped []v1alpha1.DroppedPage
+	// RepairDropped are the pages a pushed bot PR regeneration dropped.
+	RepairDropped []v1alpha1.DroppedPage
 	// Dismissed counts approvals dismissed after a failed gate.
 	Dismissed int
 	// BotLogins are the bot users of the knowledge base's Apps.
