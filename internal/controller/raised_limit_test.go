@@ -75,6 +75,62 @@ func TestRaisedLimitMakesAReconcileDue(t *testing.T) {
 	}
 }
 
+// A plan run or a repair that drops the page again keeps the limit it was first
+// dropped over, so raising the limit still starts a reconcile. Only that
+// reconcile's own result replaces the limit.
+func TestRaisedLimitAfterThePageIsDroppedAgain(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	invalid := v1alpha1.DroppedPage{Path: "b", Reason: "validation_failed"}
+	for name, tt := range map[string]struct {
+		limit  int32 // during the plan run
+		again  Outcome
+		reason string
+		retry  v1alpha1.DroppedPage // the reconcile's own drop
+	}{
+		"plan drops it for another reason": {16000, Outcome{Dropped: []v1alpha1.DroppedPage{invalid}}, "validation_failed", overBudget(24000)},
+		"repair leaves it out":             {16000, Outcome{RepairDropped: []v1alpha1.DroppedPage{{Path: "b", Reason: "over_page_limit"}}}, "over_page_limit", invalid},
+		"plan drops it over the new limit": {24000, Outcome{Dropped: []v1alpha1.DroppedPage{overBudget(24000)}}, "over_budget", overBudget(24000)},
+		"repair and plan drop it":          {24000, Outcome{RepairDropped: []v1alpha1.DroppedPage{overBudget(24000)}, Dropped: []v1alpha1.DroppedPage{invalid}}, "validation_failed", invalid},
+	} {
+		for schedule, every := range map[string]*metav1.Duration{"weekly": nil, "disabled": {}} {
+			t.Run(name+"/"+schedule, func(t *testing.T) {
+				p := &fakePipeline{run: func(_ context.Context, job Job) (Outcome, error) {
+					if job.Mode == v1alpha1.ModePlan {
+						return tt.again, nil
+					}
+					return Outcome{Examined: &PageRange{}, Dropped: []v1alpha1.DroppedPage{tt.retry}}, nil
+				}}
+				r := raisedFixture(t, p, now, every)
+				src := getSource(t, r, "api")
+				src.Status.LastReconcileAttemptTime = new(metav1.NewTime(now)) // so the next run is a plan
+				if err := r.Client.Status().Update(context.Background(), src); err != nil {
+					t.Fatal(err)
+				}
+
+				setLimits(t, r, v1alpha1.Limits{MaxTokensPerPage: tt.limit})
+				if m, _ := runAt(t, r, p, now.Add(time.Minute)); m != v1alpha1.ModePlan {
+					t.Fatalf("first run = %s, want plan", m)
+				}
+				want := []v1alpha1.DroppedPage{{Path: "b", Reason: tt.reason, MaxTokensPerPage: 16000}}
+				if got := getSource(t, r, "api").Status.DroppedPages; !slices.Equal(got, want) {
+					t.Fatalf("droppedPages = %+v, want %+v", got, want)
+				}
+
+				setLimits(t, r, v1alpha1.Limits{MaxTokensPerPage: 24000})
+				if m, _ := runAt(t, r, p, now.Add(batchInterval)); m != v1alpha1.ModeReconcile {
+					t.Fatalf("run after the limit was raised = %s, want reconcile", m)
+				}
+				if got := getSource(t, r, "api").Status.DroppedPages; !slices.Equal(got, []v1alpha1.DroppedPage{tt.retry}) {
+					t.Fatalf("droppedPages after the reconcile = %+v, want %+v", got, tt.retry)
+				}
+				if m, after := runAt(t, r, p, now.Add(time.Hour)); m != v1alpha1.ModePlan || after != DefaultRequeueInterval {
+					t.Fatalf("run after it = %s, requeue %v, want plan", m, after)
+				}
+			})
+		}
+	}
+}
+
 // A limit raised right after a reconcile run waits until batches are spaced.
 func TestRaisedLimitRightAfterAReconcileIsSpaced(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
