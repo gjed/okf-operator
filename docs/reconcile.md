@@ -37,7 +37,7 @@ Reason `rename` means the compare reports one of the page's recorded paths as th
 
 Provenance `source_paths` holds only the files of the last run, so it cannot tell that a route now covers more files. Provenance `routed_paths` records the source files the page reflects at its `source_sha`. A file routed to the page at `to` is new to it when it is missing from `routed_paths`, unless the patch since `source_sha` holds all of it: it was added, or renamed from a listed file. A page with a new file is planned with reason `widened`, even when its `source_sha` equals `to`. This covers a widened route and a change that a run dropped before a later run updated the page; see [Provenance](write.md#provenance). Its `source_paths` are the new files plus the routed files that changed since `source_sha`; the files it already reflects and that did not change are not sent.
 
-The new files go whole, also when they changed since `source_sha`, because the page never saw the content their patch starts from. The other changed files go as their patch: the entry then has evidence `hunks` with the page's `source_sha` as `base`, and `whole_paths` lists the new files. Without such a changed file the evidence is `files`.
+The new files go whole, also when they changed since `source_sha`, because the page never saw the content their patch starts from. The other changed files go as their patch: the entry then has evidence `hunks` with the page's `source_sha` as `base`, and `whole_paths` lists the new files. When the patch of a changed file is missing or larger than the file, `write` sends that file whole too. Without such a changed file the evidence is `files`.
 
 `widened` takes precedence over `stale` and `rename`, except when a file the route covers was removed or renamed away since `source_sha`: only hunks show a deletion, so the page is planned as `stale` or `rename` and its entry's `routed_paths` leave out the new files, which the next run plans as `widened`. A file added since `source_sha` is a change, not a widening, so it gives `stale` with its patch.
 
@@ -86,7 +86,7 @@ The [controller](controller.md#batches) limits a plan to `maxPages` `update` and
 
 `evidence: hunks` makes `write` send the compare patches of `base..to` for the page's `source_paths`. `evidence: files` makes it send the whole files at `to` instead; see [Writing pages](write.md#reconcile-plans). Version 2 prompts carry no source PR context.
 
-`whole_paths` is set only on a `widened` page with evidence `hunks`: `write` sends these source paths as whole files at `to`, and the patches of the others. An entry without the key has one kind of evidence for all its source paths, as in plans printed before it existed. A `write` older than the key rejects a plan that carries it.
+`whole_paths` is set only on a `widened` page with evidence `hunks`: `write` sends these source paths as whole files at `to`, and the patches of the others, or [the whole file](#widened-routes) where the patch is missing or larger. An entry without the key has one kind of evidence for all its source paths, as in plans printed before it existed. A `write` older than the key rejects a plan that carries it.
 
 `plan` keeps printing version 1. A `write` or `propose` older than `reconcile` rejects version 2 with a version error, and `gate` and `review` reject it on purpose: a reconcile PR always goes to a human.
 
