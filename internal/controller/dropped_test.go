@@ -85,6 +85,48 @@ func TestRunnerReconcileDropsAndClears(t *testing.T) {
 	}
 }
 
+// A reconcile that dropped a page is followed by another one as soon as the
+// limit is raised, long before the schedule: it writes the page if it fits.
+func TestRunnerRaisedLimitRetriesTheDroppedPage(t *testing.T) {
+	fake, m, r, runLogs, _ := overBudgetFixture(t, 8*24*time.Hour)
+	// About 23000 tokens.
+	fake.SetFile("acme/kb", "main", bigPage, strings.Replace(runOldPage, "src/a.go", "big/b.go", 1)+strings.Repeat("A long line of the page.\n", 1320))
+	at := time.Now().Truncate(time.Second)
+	r.Now = func() time.Time { return at }
+	setLimits(t, r, v1alpha1.Limits{MaxTokensPerPage: 16000})
+	if st := runSource(t, r); st.LastRunMode != v1alpha1.ModeReconcile || st.LastError != "" || !slices.Equal(st.DroppedPages, bigDropped) {
+		t.Fatalf("first reconcile: status = %+v\n%s", st, runLogs.String())
+	}
+
+	// Raised, but not enough: dropped again with the new limit, which makes
+	// nothing due by itself.
+	setLimits(t, r, v1alpha1.Limits{MaxTokensPerPage: 16001})
+	at = at.Add(time.Hour)
+	want := []v1alpha1.DroppedPage{{Path: bigPage, Reason: "over_budget", MaxTokensPerPage: 16001}}
+	if st := runSource(t, r); st.LastRunMode != v1alpha1.ModeReconcile || st.LastError != "" || !slices.Equal(st.DroppedPages, want) {
+		t.Fatalf("reconcile under 16001: status = %+v\n%s", st, runLogs.String())
+	}
+	at = at.Add(time.Hour)
+	if st := runSource(t, r); st.LastRunMode != v1alpha1.ModePlan || !slices.Equal(st.DroppedPages, want) {
+		t.Fatalf("run with an unchanged limit: status = %+v\n%s", st, runLogs.String())
+	}
+
+	setLimits(t, r, v1alpha1.Limits{MaxTokensPerPage: 24000})
+	at = at.Add(time.Hour)
+	calls := m.calls
+	st := runSource(t, r)
+	if st.LastRunMode != v1alpha1.ModeReconcile || st.LastError != "" || len(st.DroppedPages) != 0 || !st.LastReconcileTime.Time.Equal(at) {
+		t.Fatalf("reconcile under 24000: status = %+v\n%s", st, runLogs.String())
+	}
+	if got := fake.Files("acme/kb", "okf/acme/api")[bigPage]; m.calls != calls+1 || !strings.Contains(got, "Package a.") {
+		t.Fatalf("model calls %d, page = %.200q", m.calls-calls, got)
+	}
+	at = at.Add(time.Hour)
+	if st = runSource(t, r); st.LastRunMode != v1alpha1.ModePlan {
+		t.Fatalf("run after it: status = %+v", st)
+	}
+}
+
 // Drops of a run that fails in propose are not recorded: the next run plans
 // the same pages again.
 func TestRunnerFailedProposeRecordsNoDrops(t *testing.T) {

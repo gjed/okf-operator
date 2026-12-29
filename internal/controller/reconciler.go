@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/gjed/okf-operator/api/v1alpha1"
+	"github.com/gjed/okf-operator/internal/write"
 )
 
 // Defaults for unset Source intervals. The CRD applies the same defaults.
@@ -42,8 +43,8 @@ const (
 	// reconcile run can get past.
 	reasonReconcileRequired = "ReconcileRequired"
 	// batchInterval is the time between two batches of a reconcile, and between
-	// one and a reconcile that plan asks for, which bounds the model bill of a
-	// Source's reconciles. plan runs are not spaced.
+	// one and a reconcile that plan or a raised token limit asks for, which
+	// bounds the model bill of a Source's reconciles. plan runs are not spaced.
 	//
 	// SIMPLIFIED: fixed, at most 12 batches an hour per Source. Upgrade path:
 	// a field in KnowledgeBase spec.limits.
@@ -150,6 +151,37 @@ func recoveryAt(s *v1alpha1.Source) (time.Time, bool) {
 	return retryAt(s, since), true
 }
 
+// limitRaised reports whether a page was dropped over a token limit lower than
+// kb's current one. An entry without a limit does not count: an older CRD
+// prunes the field, and such a Source would reconcile on every run.
+func limitRaised(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) bool {
+	_, maxTokensPerPage := limits(kb)
+	return slices.ContainsFunc(s.Status.DroppedPages, func(d v1alpha1.DroppedPage) bool {
+		return d.Reason == write.ReasonOverBudget && d.MaxTokensPerPage > 0 && int(d.MaxTokensPerPage) < maxTokensPerPage
+	})
+}
+
+// raisedAt is when the reconcile that a raised token limit asks for may run,
+// and false when none is asked for. It runs at once, though not within
+// batchInterval of the last reconcile run. After a failed one it backs off like
+// a scheduled one, due since Reconciled turned False: no status field says when
+// the limit was raised, and that time does not move while attempts keep failing.
+func raisedAt(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) (time.Time, bool) {
+	if !limitRaised(s, kb) {
+		return time.Time{}, false
+	}
+	if s.Status.LastReconcileAttemptTime == nil {
+		return time.Time{}, true
+	}
+	at := s.Status.LastReconcileAttemptTime.Add(batchInterval)
+	if c := apimeta.FindStatusCondition(s.Status.Conditions, v1alpha1.ConditionReconciled); c != nil && c.Status == metav1.ConditionFalse {
+		if retry := retryAt(s, c.LastTransitionTime.Time); retry.After(at) {
+			at = retry
+		}
+	}
+	return at, true
+}
+
 // batchWait is how long the next batch of a reconcile still has to wait.
 func batchWait(s *v1alpha1.Source, now time.Time) time.Duration {
 	if s.Status.ReconcileProgress == nil || s.Status.LastReconcileAttemptTime == nil {
@@ -169,10 +201,10 @@ func restartStaleProgress(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) {
 }
 
 // mode picks reconcile while one runs in batches, else when one is due, else
-// plan. A plan run that asks for a reconcile makes it due whatever the
-// schedule says. A failed reconcile is followed by a plan run and retried at
-// retryAt.
-func mode(s *v1alpha1.Source, now time.Time) string {
+// plan. A plan run that asks for a reconcile, or a raised token limit, makes it
+// due whatever the schedule says. A failed reconcile is followed by a plan run
+// and retried at retryAt.
+func mode(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase, now time.Time) string {
 	if s.Status.ReconcileProgress != nil {
 		return v1alpha1.ModeReconcile
 	}
@@ -182,29 +214,40 @@ func mode(s *v1alpha1.Source, now time.Time) string {
 		}
 		return v1alpha1.ModeReconcile
 	}
+	planFirst := reconcileFailed(s) && s.Status.LastRunMode == v1alpha1.ModeReconcile
+	if at, ok := raisedAt(s, kb); ok {
+		if planFirst || now.Before(at) {
+			return v1alpha1.ModePlan
+		}
+		return v1alpha1.ModeReconcile
+	}
 	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
 	due := reconcileBase(s).Add(every)
 	if every <= 0 || now.Before(due) {
 		return v1alpha1.ModePlan
 	}
-	if reconcileFailed(s) && (s.Status.LastRunMode == v1alpha1.ModeReconcile || now.Before(retryAt(s, due))) {
+	if planFirst || reconcileFailed(s) && now.Before(retryAt(s, due)) {
 		return v1alpha1.ModePlan
 	}
 	return v1alpha1.ModeReconcile
 }
 
 // next is the requeue delay: the requeue interval, or less when the next
-// batch, the next reconcile run, scheduled or asked for by plan, or the retry
-// of a failed one is due sooner. A recovery or a retry that is already due gets minRetryDelay.
+// batch, the next reconcile run, scheduled or asked for by plan or a raised
+// token limit, or the retry of a failed one is due sooner. One that is asked
+// for or a retry that is already due gets minRetryDelay.
 // After a failed reconcile without a recorded attempt time there is nothing to
 // back off from, so that delay would loop.
-func next(s *v1alpha1.Source, now time.Time) time.Duration {
+func next(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase, now time.Time) time.Duration {
 	d := requeueInterval(s)
 	if s.Status.ReconcileProgress != nil {
 		return min(d, max(batchWait(s, now), minRetryDelay))
 	}
-	at, recovery := recoveryAt(s)
-	if !recovery {
+	at, asked := recoveryAt(s)
+	if !asked {
+		at, asked = raisedAt(s, kb)
+	}
+	if !asked {
 		every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
 		if every <= 0 {
 			return d
@@ -214,7 +257,7 @@ func next(s *v1alpha1.Source, now time.Time) time.Duration {
 	until := at.Sub(now)
 	switch {
 	case reconcileFailed(s) && s.Status.LastReconcileAttemptTime == nil:
-	case recovery:
+	case asked:
 		until = max(until, minRetryDelay)
 	case until <= 0 && reconcileFailed(s):
 		until = max(retryAt(s, at).Sub(now), minRetryDelay)
@@ -251,7 +294,7 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	// A webhook or a restart must not start the next batch early.
 	if batchWait(src, now) > 0 {
-		return ctrl.Result{RequeueAfter: next(src, now)}, nil
+		return ctrl.Result{RequeueAfter: next(src, kb, now)}, nil
 	}
 
 	lockKey := strings.ToLower(kb.Spec.Repository)
@@ -266,7 +309,7 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	defer r.locks.unlock(lockKey)
 
-	m := mode(src, now)
+	m := mode(src, kb, now)
 	attrs := []attribute.KeyValue{
 		attribute.String(attrSource, src.Spec.Repository),
 		attribute.String(attrKB, kb.Spec.Repository),
@@ -323,7 +366,7 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: minRetryDelay}, nil
 	}
 	// Re-read the schedule from the updated status.
-	return ctrl.Result{RequeueAfter: next(src, r.Now())}, nil
+	return ctrl.Result{RequeueAfter: next(src, kb, r.Now())}, nil
 }
 
 // finish writes the run's status and event. src is updated in place.
