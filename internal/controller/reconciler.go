@@ -26,7 +26,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/gjed/okf-operator/api/v1alpha1"
-	"github.com/gjed/okf-operator/internal/write"
 )
 
 // Defaults for unset Source intervals. The CRD applies the same defaults.
@@ -152,12 +151,13 @@ func recoveryAt(s *v1alpha1.Source) (time.Time, bool) {
 }
 
 // limitRaised reports whether a page was dropped over a token limit lower than
-// kb's current one. An entry without a limit does not count: an older CRD
-// prunes the field, and such a Source would reconcile on every run.
+// kb's current one, whatever the reason of its last drop. An entry without a
+// limit does not count: an older CRD prunes the field, and such a Source would
+// reconcile on every run.
 func limitRaised(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) bool {
 	_, maxTokensPerPage := limits(kb)
 	return slices.ContainsFunc(s.Status.DroppedPages, func(d v1alpha1.DroppedPage) bool {
-		return d.Reason == write.ReasonOverBudget && d.MaxTokensPerPage > 0 && int(d.MaxTokensPerPage) < maxTokensPerPage
+		return d.MaxTokensPerPage > 0 && int(d.MaxTokensPerPage) < maxTokensPerPage
 	})
 }
 
@@ -485,7 +485,8 @@ func eventNote(s string) string {
 
 // mergeDropped is the dropped pages of a Source after a run: old updated with
 // the run's drops, sorted by path. A reconcile looked at out.Examined after
-// any repair, so only its own drops remain there.
+// any repair, so only its own drops remain there. Elsewhere a page keeps the
+// lowest token limit it was over: no reconcile has retried it since.
 func mergeDropped(old []v1alpha1.DroppedPage, out Outcome) []v1alpha1.DroppedPage {
 	prev := slices.Concat(old, out.RepairDropped)
 	if out.Examined != nil {
@@ -493,6 +494,9 @@ func mergeDropped(old []v1alpha1.DroppedPage, out Outcome) []v1alpha1.DroppedPag
 	}
 	byPath := map[string]v1alpha1.DroppedPage{}
 	for _, d := range slices.Concat(prev, out.Dropped) {
+		if l := byPath[d.Path].MaxTokensPerPage; l > 0 && (d.MaxTokensPerPage == 0 || l < d.MaxTokensPerPage) {
+			d.MaxTokensPerPage = l
+		}
 		byPath[d.Path] = d
 	}
 	var pages []v1alpha1.DroppedPage
