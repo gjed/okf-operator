@@ -11,11 +11,11 @@ import (
 	"github.com/gjed/okf-operator/api/v1alpha1"
 )
 
-var bigDropped = []v1alpha1.DroppedPage{{Path: bigPage, Reason: "over_budget"}}
+var bigDropped = []v1alpha1.DroppedPage{{Path: bigPage, Reason: "over_budget", MaxTokensPerPage: DefaultMaxTokensPerPage}}
 
 // A plan run drops the over-budget page, proposes the other and advances the
 // cursor. The drop is recorded although the run then fails in gate, and a
-// later plan run keeps it.
+// later plan run keeps it, with the limit it was dropped over.
 func TestRunnerPlanDropsAnOverBudgetPage(t *testing.T) {
 	fake, m, r, runLogs, head := overBudgetFixture(t, 0)
 
@@ -37,6 +37,7 @@ func TestRunnerPlanDropsAnOverBudgetPage(t *testing.T) {
 		t.Errorf("events = %q", ev)
 	}
 
+	setLimits(t, r, v1alpha1.Limits{MaxTokensPerPage: DefaultMaxTokensPerPage - 1})
 	fake.SetFile("acme/api", "main", "src/a.go", "package a // v2\n")
 	next := fake.Ref("acme/api", "main")
 	fake.SetRepo("acme/api", "main", next)
@@ -107,7 +108,7 @@ func TestRunnerRecordsDropsOfARegeneration(t *testing.T) {
 
 	f.run(t)
 	st := getSource(t, f.r, "api").Status
-	if want := []v1alpha1.DroppedPage{{Path: runPagePath, Reason: "over_budget"}}; !slices.Equal(st.DroppedPages, want) {
+	if want := []v1alpha1.DroppedPage{{Path: runPagePath, Reason: "over_budget", MaxTokensPerPage: DefaultMaxTokensPerPage}}; !slices.Equal(st.DroppedPages, want) {
 		t.Fatalf("droppedPages = %+v", st.DroppedPages)
 	}
 	if got := f.fake.Files("acme/kb", "okf/acme/api")[runPagePath]; got != f.fake.Files("acme/kb", "main")[runPagePath] {
@@ -126,7 +127,7 @@ func TestRunnerRecordsDropsWhenTheRepairNoteFails(t *testing.T) {
 	if !strings.HasPrefix(st.LastError, "repair: ") || f.fake.Ref("acme/kb", "okf/acme/api") == f.old {
 		t.Fatalf("status = %+v", st)
 	}
-	if want := []v1alpha1.DroppedPage{{Path: runPagePath, Reason: "over_budget"}}; !slices.Equal(st.DroppedPages, want) {
+	if want := []v1alpha1.DroppedPage{{Path: runPagePath, Reason: "over_budget", MaxTokensPerPage: DefaultMaxTokensPerPage}}; !slices.Equal(st.DroppedPages, want) {
 		t.Fatalf("droppedPages = %+v", st.DroppedPages)
 	}
 }

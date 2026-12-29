@@ -121,7 +121,10 @@ func TestRunnerBatchesPassAlwaysDroppedPages(t *testing.T) {
 	f := newBatchFixture(t, 8*24*time.Hour, []string{"a1", "a2", "p1", "p2", "p3"}, "a1", "a2")
 	f.finish()
 	f.wantUpdated("p1", "p2", "p3")
-	want := []v1alpha1.DroppedPage{{Path: "product/a1.md", Reason: "over_budget"}, {Path: "product/a2.md", Reason: "over_budget"}}
+	want := []v1alpha1.DroppedPage{
+		{Path: "product/a1.md", Reason: "over_budget", MaxTokensPerPage: DefaultMaxTokensPerPage},
+		{Path: "product/a2.md", Reason: "over_budget", MaxTokensPerPage: DefaultMaxTokensPerPage},
+	}
 	if st := getSource(t, f.r, "api").Status; !slices.Equal(st.DroppedPages, want) {
 		t.Errorf("droppedPages = %+v", st.DroppedPages)
 	}

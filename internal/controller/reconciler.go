@@ -448,13 +448,13 @@ func mergeDropped(old []v1alpha1.DroppedPage, out Outcome) []v1alpha1.DroppedPag
 	if out.Examined != nil {
 		prev = slices.DeleteFunc(prev, func(d v1alpha1.DroppedPage) bool { return out.Examined.contains(d.Path) })
 	}
-	reasons := map[string]string{}
+	byPath := map[string]v1alpha1.DroppedPage{}
 	for _, d := range slices.Concat(prev, out.Dropped) {
-		reasons[d.Path] = d.Reason
+		byPath[d.Path] = d
 	}
 	var pages []v1alpha1.DroppedPage
-	for _, p := range slices.Sorted(maps.Keys(reasons)) {
-		pages = append(pages, v1alpha1.DroppedPage{Path: p, Reason: reasons[p]})
+	for _, p := range slices.Sorted(maps.Keys(byPath)) {
+		pages = append(pages, byPath[p])
 	}
 	return pages
 }

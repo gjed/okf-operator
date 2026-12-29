@@ -181,6 +181,11 @@ type DroppedPage struct {
 	// Reason is the drop reason of the write report, or over_page_limit for a
 	// page a bot PR repair left out.
 	Reason string `json:"reason"`
+	// MaxTokensPerPage is the token limit the page was over, for the reason
+	// over_budget only. A higher limit in the KnowledgeBase makes a reconcile
+	// due.
+	// +optional
+	MaxTokensPerPage int32 `json:"maxTokensPerPage,omitempty"`
 }
 
 // ReconcileProgress is where a reconcile that runs in batches stands.

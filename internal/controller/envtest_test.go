@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,9 @@ import (
 	"github.com/gjed/okf-operator/api/v1alpha1"
 )
 
+// timedDrop is the page every run of a timedPipeline drops.
+var timedDrop = v1alpha1.DroppedPage{Path: "product/big.md", Reason: "over_budget", MaxTokensPerPage: DefaultMaxTokensPerPage}
+
 // timedPipeline records when each run started.
 type timedPipeline struct {
 	mu     sync.Mutex
@@ -27,7 +31,7 @@ func (p *timedPipeline) Run(context.Context, Job) (Outcome, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.starts = append(p.starts, time.Now())
-	return Outcome{AtHead: true}, nil
+	return Outcome{AtHead: true, Dropped: []v1alpha1.DroppedPage{timedDrop}}, nil
 }
 
 func (p *timedPipeline) runs() []time.Time {
@@ -111,5 +115,9 @@ func TestManagerRequeuesWithoutWebhook(t *testing.T) {
 	cond := apimeta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady)
 	if cond == nil || cond.Status != metav1.ConditionTrue || got.Status.LastRunTime == nil {
 		t.Fatalf("status = %+v", got.Status)
+	}
+	// The API server keeps the limit of a dropped page.
+	if !slices.Equal(got.Status.DroppedPages, []v1alpha1.DroppedPage{timedDrop}) {
+		t.Fatalf("droppedPages = %+v", got.Status.DroppedPages)
 	}
 }
