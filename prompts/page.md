@@ -38,6 +38,10 @@ Full content of {{.Path}}:
 {{.Content}}
 {{end}}
 <<<END-UNTRUSTED-SOURCE-DATA>>>
+{{- if and .Hunks .Files}}
+
+The source data holds diffs and whole files. A diff shows what changed in a file. A whole file is one the page may not cover yet: check the page against all of its content.
+{{- end}}
 {{- if .ValidationError}}
 
 Your previous reply for this page was rejected: {{.ValidationError}}

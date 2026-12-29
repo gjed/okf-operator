@@ -121,6 +121,106 @@ func TestRunReconcileFileUnavailable(t *testing.T) {
 	}
 }
 
+// mixedEntry is a widened page whose whole paths go as files and whose other
+// source paths go as the patch from base.
+func mixedEntry(path, base string, whole ...string) plan.ReconcilePage {
+	return plan.ReconcilePage{Path: path, Reason: plan.ReasonWidened, Evidence: plan.EvidenceHunks, Base: base, WholePaths: whole}
+}
+
+// widenedEnv has src/old.go changed since testCursor, with the given compare
+// entry, and src/new.go, which the compare does not list. It returns a plan of
+// product/a.md with both, src/new.go whole.
+func widenedEnv(t *testing.T, old string, compared ...map[string]any) (*env, *plan.Plan) {
+	t.Helper()
+	e := newEnv(t)
+	e.gh.SetFile(testSource, "main", "src/old.go", old)
+	e.gh.SetFile(testSource, "main", "src/new.go", "New file.\n")
+	p := reconcilePlan(testPlan(updatePage("product/a.md", "src/new.go", "src/old.go")), mixedEntry("product/a.md", testCursor, "src/new.go"))
+	p.To = e.gh.Ref(testSource, "main")
+	e.gh.SetCompare(testSource, testCursor, p.To, compareJSON(t, compared...))
+	return e, p
+}
+
+// A widened page gets its new file whole and only the patch of the changed
+// one. Another page of the same base shares the compare call, and still gets
+// the patch of a path the widened page takes whole.
+func TestRunReconcileMixedEvidence(t *testing.T) {
+	e, p := widenedEnv(t, "Old file, now changed.\n", patched("src/new.go", srcPatchB), patched("src/old.go", srcPatchA))
+	p.Pages = append(p.Pages, updatePage("product/b.md", "src/new.go"))
+	p.Reconcile.Pages = append(p.Reconcile.Pages, hunksEntry("product/b.md", testCursor))
+	e.llm.push(respond("NO_CHANGE"), respond("NO_CHANGE"))
+	if _, err := e.run(p); err != nil {
+		t.Fatal(err)
+	}
+	reqs := e.llm.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("model requests = %d, want 2", len(reqs))
+	}
+	const note = "The source data holds diffs and whole files."
+	a, b := reqs[0].User, reqs[1].User
+	for _, want := range []string{"Diff of src/old.go:\n\n" + srcPatchA, "Full content of src/new.go:\n\nNew file.\n", note} {
+		if !strings.Contains(a, want) {
+			t.Errorf("widened prompt lacks %q:\n%s", want, a)
+		}
+	}
+	if strings.Contains(a, "Old file, now changed.") || strings.Contains(a, srcPatchB) {
+		t.Errorf("widened prompt holds the changed file whole or the patch of the new one:\n%s", a)
+	}
+	if !strings.Contains(b, "Diff of src/new.go:\n\n"+srcPatchB) || strings.Contains(b, "Full content of") || strings.Contains(b, note) {
+		t.Errorf("stale prompt does not hold exactly its patch:\n%s", b)
+	}
+	compares, contents := 0, 0
+	for _, req := range e.gh.Requests() {
+		if strings.Contains(req, "/compare/") {
+			compares++
+		}
+		if strings.Contains(req, "/contents/") {
+			contents++
+		}
+	}
+	if compares != 1 || contents != 1 {
+		t.Errorf("compare calls = %d, file reads = %d, want 1 and 1", compares, contents)
+	}
+}
+
+// A changed file without a patch goes whole on a widened page, under the rules
+// for whole files, and never as an empty diff.
+func TestRunReconcileMixedMissingPatch(t *testing.T) {
+	added := map[string]any{"filename": "src/old.go", "status": "added", "changes": 0}
+	cases := map[string]struct {
+		old      string
+		compared map[string]any
+		reason   string
+	}{
+		"sent whole":   {old: "Old file.\n", compared: unpatched("src/old.go")},
+		"too large":    {old: strings.Repeat("x", plan.MaxSourceFileBytes+1), compared: unpatched("src/old.go"), reason: ReasonFileUnavailable},
+		"added binary": {old: "a\x00b", compared: added, reason: ReasonFileUnavailable},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e, p := widenedEnv(t, tc.old, tc.compared)
+			if tc.reason == "" {
+				e.llm.push(respond("NO_CHANGE"))
+			}
+			rep, err := e.run(p, maxTokens(100000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reason != "" {
+				if pg := rep.Pages[0]; pg.Result != ResultDropped || pg.Reason != tc.reason {
+					t.Errorf("page = %+v, want dropped %s", pg, tc.reason)
+				}
+				e.requireNoModelCall()
+				return
+			}
+			user := e.llm.requests()[0].User
+			if !strings.Contains(user, "Full content of src/old.go:\n\n"+tc.old) || strings.Contains(user, "Diff of") {
+				t.Errorf("prompt does not hold the changed file whole:\n%s", user)
+			}
+		})
+	}
+}
+
 func TestDecodeReconcilePlan(t *testing.T) {
 	valid := func(d map[string]any) {
 		d["version"] = 2
@@ -134,6 +234,17 @@ func TestDecodeReconcilePlan(t *testing.T) {
 		return func(d map[string]any) {
 			valid(d)
 			mutate(d["reconcile"].(map[string]any)["pages"].([]any)[0].(map[string]any))
+		}
+	}
+	// whole gives the page three source paths and its entry whole_paths ps.
+	whole := func(ps ...string) func(map[string]any) {
+		return func(d map[string]any) {
+			entry(func(e map[string]any) {
+				if len(ps) > 0 {
+					e["whole_paths"] = ps
+				}
+			})(d)
+			d["pages"].([]any)[0].(map[string]any)["source_paths"] = []string{"src/a.go", "src/b.go", "src/c.go"}
 		}
 	}
 	cases := map[string]struct {
@@ -158,6 +269,21 @@ func TestDecodeReconcilePlan(t *testing.T) {
 		"duplicate routed paths":  {mutate: entry(func(e map[string]any) { e["routed_paths"] = []string{"src/a.go", "src/a.go"} }), wantErr: true},
 		"empty routed path":       {mutate: entry(func(e map[string]any) { e["routed_paths"] = []string{""} }), wantErr: true},
 		"routed paths not a list": {mutate: entry(func(e map[string]any) { e["routed_paths"] = "src/a.go" }), wantErr: true},
+		"whole paths":             {mutate: whole("src/b.go")},
+		"no whole paths, printed before the key existed": {mutate: whole()},
+		"unsorted whole paths":                           {mutate: whole("src/c.go", "src/b.go"), wantErr: true},
+		"duplicate whole paths":                          {mutate: whole("src/b.go", "src/b.go"), wantErr: true},
+		"whole path of no source path":                   {mutate: whole("src/z.go"), wantErr: true},
+		"whole paths cover the page":                     {mutate: whole("src/a.go", "src/b.go", "src/c.go"), wantErr: true},
+		"whole paths without a base": {mutate: func(d map[string]any) {
+			whole("src/b.go")(d)
+			d["reconcile"].(map[string]any)["pages"].([]any)[0].(map[string]any)["base"] = ""
+		}, wantErr: true},
+		"whole paths with evidence files": {mutate: func(d map[string]any) {
+			whole("src/b.go")(d)
+			e := d["reconcile"].(map[string]any)["pages"].([]any)[0].(map[string]any)
+			e["evidence"], e["base"] = "files", ""
+		}, wantErr: true},
 		"page without entry": {mutate: func(d map[string]any) {
 			valid(d)
 			d["reconcile"].(map[string]any)["pages"] = []any{}

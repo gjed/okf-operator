@@ -163,14 +163,15 @@ func DecodePlan(r io.Reader) (*plan.Plan, error) {
 // checkReconcile checks that the reconcile pages match the plan pages one to
 // one and that each names a known reason and evidence with a fitting base.
 func checkReconcile(p *plan.Plan) error {
-	pages := make(map[string]bool, len(p.Pages))
+	sources := make(map[string][]string, len(p.Pages))
 	for _, pg := range p.Pages {
-		pages[pg.Path] = true
+		sources[pg.Path] = pg.SourcePaths
 	}
 	seen := make(map[string]bool, len(p.Reconcile.Pages))
 	for _, rp := range p.Reconcile.Pages {
+		sps, ok := sources[rp.Path]
 		switch {
-		case !pages[rp.Path]:
+		case !ok:
 			return fmt.Errorf("reconcile page %s is not a plan page", rp.Path)
 		case seen[rp.Path]:
 			return fmt.Errorf("reconcile page %s is listed twice", rp.Path)
@@ -184,6 +185,15 @@ func checkReconcile(p *plan.Plan) error {
 			return fmt.Errorf("reconcile page %s has evidence files and a base", rp.Path)
 		case rp.Evidence != plan.EvidenceHunks && rp.Evidence != plan.EvidenceFiles:
 			return fmt.Errorf("reconcile page %s has unknown evidence %q", rp.Path, rp.Evidence)
+		case len(rp.WholePaths) == 0:
+		case rp.Evidence != plan.EvidenceHunks:
+			return fmt.Errorf("reconcile page %s has whole_paths without evidence hunks", rp.Path)
+		case !sortedPaths(rp.WholePaths):
+			return fmt.Errorf("reconcile page %s has whole_paths that are not sorted, unique, non-empty paths", rp.Path)
+		case !containsAll(sps, rp.WholePaths):
+			return fmt.Errorf("reconcile page %s has whole_paths outside its source_paths", rp.Path)
+		case containsAll(rp.WholePaths, sps):
+			return fmt.Errorf("reconcile page %s has whole_paths that cover all its source_paths: want evidence files", rp.Path)
 		}
 		seen[rp.Path] = true
 	}
@@ -205,6 +215,11 @@ func sortedPaths(ps []string) bool {
 	return true
 }
 
+// containsAll reports whether set holds every path of ps.
+func containsAll(set, ps []string) bool {
+	return !slices.ContainsFunc(ps, func(p string) bool { return !slices.Contains(set, p) })
+}
+
 // Encode writes r as indented JSON. The same report always encodes to the same bytes.
 func Encode(w io.Writer, r *Report) error {
 	enc := json.NewEncoder(w)
@@ -222,6 +237,7 @@ type job struct {
 	gap     gap    // what changed before the plan's range that the page was not shown
 	shown   []byte // current without routed_paths, as the prompt holds it
 	src     *sourceData
+	whole   map[string]bool // the source paths sent as whole files, not as patches
 	data    promptData
 	system  string
 	prompt  string
@@ -455,9 +471,8 @@ func routedPaths(p *plan.Plan, j *job) []string {
 }
 
 // sourceData is what the source repo contributes to the prompts of a group of
-// pages: the patches of one range with its PRs, or whole files (whole).
+// pages: the patches of one range with its PRs, and whole files.
 type sourceData struct {
-	whole   bool
 	patches map[string]string
 	files   map[string]string
 	prs     []plan.PullRequest
@@ -466,7 +481,9 @@ type sourceData struct {
 
 // fetchSource sets the source data of every job. A version 1 plan has one
 // range with PR context; a reconcile plan has one range per page base, without
-// PR context, and whole files at to for pages with evidence files.
+// PR context, and whole files at to for pages with evidence files and for the
+// whole_paths of the others. A page with whole_paths also gets whole each file
+// whose patch is missing, so it needs no patch to be available.
 func fetchSource(ctx context.Context, p *plan.Plan, jobs []*job, d Deps) error {
 	if p.Reconcile == nil {
 		src, err := fetchRange(ctx, p, p.From, jobs, d, true)
@@ -479,14 +496,14 @@ func fetchSource(ctx context.Context, p *plan.Plan, jobs []*job, d Deps) error {
 		return nil
 	}
 	byBase := map[string][]*job{}
-	var whole []*job
 	for _, j := range jobs {
 		rp, _ := p.ReconcilePage(j.page.Path)
 		if rp.Evidence == plan.EvidenceFiles {
-			whole = append(whole, j)
-		} else {
-			byBase[rp.Base] = append(byBase[rp.Base], j)
+			j.src, j.whole = &sourceData{}, pathSet(j.page.SourcePaths)
+			continue
 		}
+		j.whole = pathSet(rp.WholePaths)
+		byBase[rp.Base] = append(byBase[rp.Base], j)
 	}
 	for _, base := range slices.Sorted(maps.Keys(byBase)) {
 		src, err := fetchRange(ctx, p, base, byBase[base], d, false)
@@ -495,20 +512,40 @@ func fetchSource(ctx context.Context, p *plan.Plan, jobs []*job, d Deps) error {
 		}
 		for _, j := range byBase[base] {
 			j.src = src
+			if len(j.whole) == 0 {
+				continue
+			}
+			for _, sp := range j.page.SourcePaths {
+				// The patch of an added binary file is empty, not missing.
+				if src.patches[sp] == "" {
+					j.whole[sp] = true
+				}
+			}
 		}
+	}
+	whole := map[string]bool{}
+	for _, j := range jobs {
+		maps.Copy(whole, j.whole)
 	}
 	if len(whole) == 0 {
 		return nil
 	}
-	files, err := d.Source.Files(ctx, p.Source, p.To, sourcePaths(whole))
+	files, err := d.Source.Files(ctx, p.Source, p.To, slices.Sorted(maps.Keys(whole)))
 	if err != nil {
 		return err
 	}
-	src := &sourceData{whole: true, files: files}
-	for _, j := range whole {
-		j.src = src
+	for _, j := range jobs {
+		j.src.files = files
 	}
 	return nil
+}
+
+func pathSet(paths []string) map[string]bool {
+	set := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		set[p] = true
+	}
+	return set
 }
 
 func fetchRange(ctx context.Context, p *plan.Plan, base string, jobs []*job, d Deps, withPRs bool) (*sourceData, error) {
@@ -588,7 +625,7 @@ func prepare(ctx context.Context, jobs []*job, kb knowledge, d Deps) error {
 		var hunks []hunk
 		var files []sourceFile
 		for _, sp := range j.page.SourcePaths {
-			if src.whole {
+			if j.whole[sp] {
 				content, ok := src.files[sp]
 				if !ok {
 					j.result.Result, j.result.Reason = ResultDropped, ReasonFileUnavailable

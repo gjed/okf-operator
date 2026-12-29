@@ -83,6 +83,8 @@ type Reconcile struct {
 
 // ReconcilePage says why a page is planned and what write sends as evidence:
 // the compare patches of Base..to, or the whole source files at to.
+// WholePaths, set only on a page with evidence hunks, lists its source paths
+// that go as whole files next to the patches of the others.
 // RoutedPaths, every path routed to the page at to, is what write stamps as
 // the page's routed_paths; plans from before it existed omit it.
 type ReconcilePage struct {
@@ -90,6 +92,7 @@ type ReconcilePage struct {
 	Reason      string   `json:"reason"`
 	Evidence    string   `json:"evidence"`
 	Base        string   `json:"base"`
+	WholePaths  []string `json:"whole_paths,omitempty"`
 	RoutedPaths []string `json:"routed_paths,omitzero"`
 }
 
