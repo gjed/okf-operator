@@ -37,7 +37,28 @@ func TestWidenedRoutes(t *testing.T) {
 			page:    func(*fixture) string { return recorded(baseB, []string{"src/a.go"}, "src/a.go") },
 			compare: func(f *fixture) { f.compare(baseB, "ahead", modified("src/a.go"), modified("unrelated.go")) },
 			want:    &plan.Page{Path: "product/w.md", State: plan.StateUpdate, SourcePaths: []string{"src/a.go", "src/b.go"}},
+			entry:   plan.ReconcilePage{Path: "product/w.md", Reason: plan.ReasonWidened, Evidence: plan.EvidenceHunks, Base: baseB, WholePaths: []string{"src/b.go"}, RoutedPaths: routedAt},
+		},
+		"left-out file changed again": {
+			page:    func(*fixture) string { return recorded(baseB, []string{"src/b.go"}, "src/b.go") },
+			compare: func(f *fixture) { f.compare(baseB, "ahead", modified("src/a.go")) },
+			want:    &plan.Page{Path: "product/w.md", State: plan.StateUpdate, SourcePaths: []string{"src/a.go"}},
 			entry:   plan.ReconcilePage{Path: "product/w.md", Reason: plan.ReasonWidened, Evidence: plan.EvidenceFiles, RoutedPaths: routedAt},
+		},
+		"left-out file changed again next to a reflected one": {
+			page:    func(*fixture) string { return recorded(baseB, []string{"src/b.go"}, "src/b.go") },
+			compare: func(f *fixture) { f.compare(baseB, "ahead", modified("src/a.go"), modified("src/b.go")) },
+			want:    &plan.Page{Path: "product/w.md", State: plan.StateUpdate, SourcePaths: []string{"src/a.go", "src/b.go"}},
+			entry:   plan.ReconcilePage{Path: "product/w.md", Reason: plan.ReasonWidened, Evidence: plan.EvidenceHunks, Base: baseB, WholePaths: []string{"src/a.go"}, RoutedPaths: routedAt},
+		},
+		"file added since goes as its patch": {
+			files: []string{"src/a.go", "src/b.go", "src/c.go"},
+			page:  func(*fixture) string { return recorded(baseB, []string{"src/a.go"}, "src/a.go") },
+			compare: func(f *fixture) {
+				f.compare(baseB, "ahead", map[string]any{"filename": "src/c.go", "status": "added"})
+			},
+			want:  &plan.Page{Path: "product/w.md", State: plan.StateUpdate, SourcePaths: []string{"src/b.go", "src/c.go"}},
+			entry: plan.ReconcilePage{Path: "product/w.md", Reason: plan.ReasonWidened, Evidence: plan.EvidenceHunks, Base: baseB, WholePaths: []string{"src/b.go"}, RoutedPaths: []string{"src/a.go", "src/b.go", "src/c.go"}},
 		},
 		"route widened, nothing changed since": {
 			page:    func(*fixture) string { return recorded(baseB, []string{"src/a.go"}, "src/a.go") },

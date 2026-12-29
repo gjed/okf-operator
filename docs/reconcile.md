@@ -19,7 +19,7 @@ The pages considered are the route targets of the source and every `.md` page of
 | Routed files exist, page missing                                             | `create` (route has a `type`) or `missing`, reason `backfill`, evidence `files` |
 | Routed files exist, page has no frontmatter, no `source_sha` or another repo | `update`, reason `backfill`, evidence `files`                                   |
 | `source_sha` has diverged from `to`                                          | `update`, reason `backfill`, evidence `files`                                   |
-| A routed file is not in `routed_paths` and was not added since `source_sha`  | `update`, reason `widened`, evidence `files`                                    |
+| A routed file is not in `routed_paths` and was not added since `source_sha`  | `update`, reason `widened`, evidence `files`, or `hunks` with `whole_paths`     |
 | `source_sha` is an ancestor and routed files changed since                   | `update`, reason `stale` (or `rename`), evidence `hunks` from `source_sha`      |
 | As above, but the compare lists 300 or more files                            | `update`, reason `stale`, evidence `files`                                      |
 | `source_sha` equals `to`, or no routed file changed since, and none is new   | Not planned                                                                     |
@@ -35,7 +35,11 @@ Reason `rename` means the compare reports one of the page's recorded paths as th
 
 ### Widened routes
 
-Provenance `source_paths` holds only the files of the last run, so it cannot tell that a route now covers more files. Provenance `routed_paths` records the source files the page reflects at its `source_sha`. A file routed to the page at `to` is new to it when it is missing from `routed_paths`, unless the patch since `source_sha` holds all of it: it was added, or renamed from a listed file. A page with a new file is planned with reason `widened` and evidence `files`, even when its `source_sha` equals `to`. This covers a widened route and a change that a run dropped before a later run updated the page; see [Provenance](write.md#provenance). Its `source_paths` are the new files plus the routed files that changed since `source_sha`; the files it already reflects and that did not change are not sent. `widened` takes precedence over `stale` and `rename`, except when a file the route covers was removed or renamed away since `source_sha`: only hunks show a deletion, so the page is planned as `stale` or `rename` and its entry's `routed_paths` leave out the new files, which the next run plans as `widened`. A file added since `source_sha` is a change, not a widening, so it gives `stale` with its patch.
+Provenance `source_paths` holds only the files of the last run, so it cannot tell that a route now covers more files. Provenance `routed_paths` records the source files the page reflects at its `source_sha`. A file routed to the page at `to` is new to it when it is missing from `routed_paths`, unless the patch since `source_sha` holds all of it: it was added, or renamed from a listed file. A page with a new file is planned with reason `widened`, even when its `source_sha` equals `to`. This covers a widened route and a change that a run dropped before a later run updated the page; see [Provenance](write.md#provenance). Its `source_paths` are the new files plus the routed files that changed since `source_sha`; the files it already reflects and that did not change are not sent.
+
+The new files go whole, also when they changed since `source_sha`, because the page never saw the content their patch starts from. The other changed files go as their patch: the entry then has evidence `hunks` with the page's `source_sha` as `base`, and `whole_paths` lists the new files. Without such a changed file the evidence is `files`.
+
+`widened` takes precedence over `stale` and `rename`, except when a file the route covers was removed or renamed away since `source_sha`: only hunks show a deletion, so the page is planned as `stale` or `rename` and its entry's `routed_paths` leave out the new files, which the next run plans as `widened`. A file added since `source_sha` is a change, not a widening, so it gives `stale` with its patch.
 
 Pages written before `routed_paths` existed have none. Their routed set is unknown, so they are never planned as `widened` and are chosen exactly as before. The next `write` of such a page from a reconcile plan records the routed set at `to`. A route widened before that write is therefore not detected; to force a refresh, remove the page's `source_sha` so that `reconcile` backfills it.
 
@@ -69,18 +73,20 @@ Pages written before `routed_paths` existed have none. Their routed set is unkno
 
 Every version 1 key keeps its meaning. `from` is the cursor `reconcile` read, empty when there is none, and `initial` is true exactly then. `changed_paths`, `unrouted` and `excluded` are always empty. The `reconcile` object holds:
 
-| Key                   | Meaning                                                                                                          |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `cursor`              | `missing`, `head` (at `to`), `ancestor` (behind `to`) or `diverged` (diverged from `to`)                         |
-| `pages`               | One entry per plan page: `reason` (`backfill`, `stale`, `rename`, `widened`), `evidence`, `base`, `routed_paths` |
-| `deletion_candidates` | Pages whose sources are gone, with their `source_sha` and, as `source_paths`, all their recorded paths           |
-| `pages_left`          | Only in a partial plan: the pages left to later batches                                                          |
+| Key                   | Meaning                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `cursor`              | `missing`, `head` (at `to`), `ancestor` (behind `to`) or `diverged` (diverged from `to`)                                        |
+| `pages`               | One entry per plan page: `reason` (`backfill`, `stale`, `rename`, `widened`), `evidence`, `base`, `whole_paths`, `routed_paths` |
+| `deletion_candidates` | Pages whose sources are gone, with their `source_sha` and, as `source_paths`, all their recorded paths                          |
+| `pages_left`          | Only in a partial plan: the pages left to later batches                                                                         |
 
 The [controller](controller.md#batches) limits a plan to `maxPages` `update` and `create` pages and continues after the last one in its next run. Such a partial plan carries `pages_left`, and `propose` leaves the cursor where it is. The `reconcile` command has no limit, so it never prints the key, and a `write` older than the key rejects a plan that carries it.
 
 `routed_paths` lists every source file routed to the page at `to`; `write` stamps it as the page's provenance `routed_paths`. Plans printed before it existed omit it and keep their digest, but a `write` older than this key rejects a plan that carries it.
 
 `evidence: hunks` makes `write` send the compare patches of `base..to` for the page's `source_paths`. `evidence: files` makes it send the whole files at `to` instead; see [Writing pages](write.md#reconcile-plans). Version 2 prompts carry no source PR context.
+
+`whole_paths` is set only on a `widened` page with evidence `hunks`: `write` sends these source paths as whole files at `to`, and the patches of the others. An entry without the key has one kind of evidence for all its source paths, as in plans printed before it existed. A `write` older than the key rejects a plan that carries it.
 
 `plan` keeps printing version 1. A `write` or `propose` older than `reconcile` rejects version 2 with a version error, and `gate` and `review` reject it on purpose: a reconcile PR always goes to a human.
 
