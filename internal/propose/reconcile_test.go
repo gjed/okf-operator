@@ -76,6 +76,64 @@ func TestRunReconcileInitialOpensPRThenCreatesCursor(t *testing.T) {
 	}
 }
 
+// Long candidate lists are cut, so the body of a new PR stays within GitHub's
+// limit.
+func TestRunReconcileCutsLongCandidateLists(t *testing.T) {
+	paths := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("src/%s/%04d.go", strings.Repeat("d", 40), i)
+		}
+		return out
+	}
+	listed := "source paths `" + strings.Join(paths(20), "`, `") + "`"
+
+	t.Run("one candidate with many paths", func(t *testing.T) {
+		f := newFixture(t)
+		f.asReconcile(plan.CursorAncestor)
+		f.plan.Reconcile.DeletionCandidates = []plan.DeletionCandidate{
+			{Path: "docs/full.md", SourceSHA: testFrom, SourcePaths: paths(20)},
+			{Path: "docs/long.md", SourceSHA: testFrom, SourcePaths: paths(1500)},
+		}
+		if _, err := Run(t.Context(), f.plan, f.rep, f.deps(t)); err != nil {
+			t.Fatal(err)
+		}
+		body := f.fake.PullRequests(testKB)[0].Body
+		if n := len([]rune(body)); n > MaxBody {
+			t.Errorf("body has %d characters, want at most %d", n, MaxBody)
+		}
+		for _, want := range []string{
+			"- `docs/full.md` from `1111111`, " + listed + "\n",
+			"- `docs/long.md` from `1111111`, " + listed + " and 1480 more\n",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("body lacks %q", want)
+			}
+		}
+	})
+
+	t.Run("many candidates", func(t *testing.T) {
+		f := newFixture(t)
+		f.asReconcile(plan.CursorAncestor)
+		f.plan.Reconcile.DeletionCandidates = nil
+		for i := range 100 {
+			f.plan.Reconcile.DeletionCandidates = append(f.plan.Reconcile.DeletionCandidates,
+				plan.DeletionCandidate{Path: fmt.Sprintf("docs/old%02d.md", i), SourceSHA: testFrom, SourcePaths: paths(20)})
+		}
+		if _, err := Run(t.Context(), f.plan, f.rep, f.deps(t)); err != nil {
+			t.Fatal(err)
+		}
+		body := f.fake.PullRequests(testKB)[0].Body
+		if n := len([]rune(body)); n > MaxBody {
+			t.Errorf("body has %d characters, want at most %d", n, MaxBody)
+		}
+		n := strings.Count(body, "- `docs/old")
+		if want := fmt.Sprintf("- and %d more, named in the `propose` log\n", 100-n); n == 0 || !strings.HasSuffix(body, want) {
+			t.Errorf("body lists %d candidates and does not end with %q", n, want)
+		}
+	})
+}
+
 // A diverged cursor moves to to only after the PR call succeeds.
 func TestRunReconcileReanchorsDivergedCursor(t *testing.T) {
 	f := newFixture(t)
