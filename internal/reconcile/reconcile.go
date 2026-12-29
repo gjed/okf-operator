@@ -222,7 +222,11 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 		}
 		p.Pages = append(p.Pages, entry.page)
 		p.Reconcile.Pages = append(p.Reconcile.Pages, entry.rp)
-		d.Logger.InfoContext(ctx, "page planned", "source", src.Repo, "page", path, "reason", entry.rp.Reason, "evidence", entry.rp.Evidence)
+		attrs := []any{"source", src.Repo, "page", path, "reason", entry.rp.Reason, "evidence", entry.rp.Evidence}
+		if n := len(entry.rp.WholePaths); n > 0 {
+			attrs = append(attrs, "whole_paths", n)
+		}
+		d.Logger.InfoContext(ctx, "page planned", attrs...)
 	}
 	if d.Only == nil {
 		record(ctx, p)
@@ -262,7 +266,10 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 		}
 		return out
 	}
-	// widened plans the routed paths that are new or in changed as whole files.
+	base := pg.prov.SourceSHA
+	// widened plans the routed paths that are new, as whole files, and those in
+	// changed, as hunks from base. A path in both goes whole: the page never saw
+	// the content its patch starts from.
 	widened := func(changed map[string]bool, added []string) *planned {
 		var sources []string
 		for _, sp := range m.SourcePaths {
@@ -270,9 +277,13 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 				sources = append(sources, sp)
 			}
 		}
+		rp := entry(plan.ReasonWidened, plan.EvidenceFiles, "")
+		if len(sources) > len(added) {
+			rp.Evidence, rp.Base, rp.WholePaths = plan.EvidenceHunks, base, added
+		}
 		return &planned{
 			page: plan.Page{Path: path, State: plan.StateUpdate, Type: m.Type, SourcePaths: sources},
-			rp:   entry(plan.ReasonWidened, plan.EvidenceFiles, ""),
+			rp:   rp,
 		}
 	}
 	if !pg.exists {
@@ -281,7 +292,6 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 		}
 		return whole(plan.StateMissing, plan.ReasonBackfill), nil
 	}
-	base := pg.prov.SourceSHA
 	if !pg.hasProv || !strings.EqualFold(pg.prov.SourceRepo, src.Repo) || !cursor.ValidSHA(base) {
 		return whole(plan.StateUpdate, plan.ReasonBackfill), nil
 	}
