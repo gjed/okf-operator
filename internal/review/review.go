@@ -237,7 +237,7 @@ func fetchPatches(ctx context.Context, d Deps, p *plan.Plan, jobs []*job) (map[s
 	paths = slices.Compact(paths)
 	rng, err := d.Source.Range(ctx, p.Source, p.From, p.To, paths)
 	if errors.Is(err, plan.ErrIncomplete) {
-		d.Logger.WarnContext(ctx, "source range too large to list: every page fails with patch_unavailable", "source", p.Source, "err", err)
+		d.Logger.WarnContext(ctx, "source range too large to list: every page fails with patch_unavailable", "err", err)
 		return nil, nil
 	}
 	if err != nil {

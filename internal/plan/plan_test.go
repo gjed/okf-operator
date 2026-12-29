@@ -230,8 +230,9 @@ func TestBuildUnroutedLoggedOncePerPath(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("want 2 unrouted lines, got %d:\n%s", len(lines), r.logs)
 	}
+	// The caller binds the source to its logger, so the line itself has none.
 	for i, p := range []string{"a.txt", "b.txt"} {
-		if !strings.Contains(lines[i], "level=INFO") || !strings.Contains(lines[i], "source=acme/platform") || !strings.Contains(lines[i], "path="+p) {
+		if !strings.Contains(lines[i], "level=INFO") || strings.Contains(lines[i], "source=") || !strings.Contains(lines[i], "path="+p) {
 			t.Errorf("line %q", lines[i])
 		}
 	}

@@ -98,13 +98,13 @@ func runReview(ctx context.Context, env Env, args []string) error {
 	// Neither is used here, but never let one reach a log.
 	secrets.Add(os.Getenv(EnvModelAPIKey))
 	secrets.Add(os.Getenv(github.EnvToken))
-	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets))
 	fail := func(err error) error { return errors.New(secrets.Redact(err.Error())) }
 
 	p, err := readRunPlan(*planFile, env.Stdin)
 	if err != nil {
 		return fail(err)
 	}
+	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets)).With("source", p.Source)
 	kbClients, err := github.NewProvider(cfg, github.Access{
 		Repos: []string{*kbRepo},
 		Permissions: gogithub.InstallationPermissions{

@@ -218,7 +218,7 @@ func Build(ctx context.Context, source, to string, d Deps) (*Plan, error) {
 	}
 	src := d.Routing.Source(source)
 	if src == nil {
-		d.Logger.InfoContext(ctx, "source not onboarded", "source", source)
+		d.Logger.InfoContext(ctx, "source not onboarded")
 		record(ctx, p)
 		return p, nil
 	}
@@ -235,7 +235,7 @@ func Build(ctx context.Context, source, to string, d Deps) (*Plan, error) {
 	}
 	if !found {
 		p.Initial = true
-		d.Logger.InfoContext(ctx, "no cursor: initial plan anchors at the range end", "source", src.Repo, "to", p.To)
+		d.Logger.InfoContext(ctx, "no cursor: initial plan anchors at the range end", "to", p.To)
 		record(ctx, p)
 		return p, nil
 	}
@@ -269,7 +269,7 @@ func Build(ctx context.Context, source, to string, d Deps) (*Plan, error) {
 		p.Pages = append(p.Pages, Page{Path: m.Page, State: state, Type: m.Type, SourcePaths: m.SourcePaths})
 	}
 	for _, u := range p.Unrouted {
-		d.Logger.InfoContext(ctx, "unrouted path", "source", src.Repo, "path", u)
+		d.Logger.InfoContext(ctx, "unrouted path", "path", u)
 	}
 	record(ctx, p)
 	return p, nil

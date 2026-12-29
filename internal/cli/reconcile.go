@@ -53,7 +53,7 @@ func runReconcile(ctx context.Context, env Env, args []string) error {
 	}
 
 	secrets := &github.Secrets{}
-	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets))
+	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets)).With("source", *source)
 	clients, err := github.NewProvider(cfg, github.ReadContents(*source, *kbRepo), secrets, logger)
 	if err != nil {
 		return err

@@ -204,7 +204,7 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 		return nil
 	}
 	if !reconcile && !p.Initial && p.From == p.To {
-		d.Logger.InfoContext(ctx, "empty range: nothing to propose", "source", p.Source)
+		d.Logger.InfoContext(ctx, "empty range: nothing to propose")
 		record(ctx, res, 0)
 		return res, nil
 	}
@@ -218,7 +218,7 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 			return nil, err
 		}
 		res.CursorAdvanced = true
-		d.Logger.InfoContext(ctx, "initial plan: cursor anchored without a PR", "source", p.Source, "to", p.To)
+		d.Logger.InfoContext(ctx, "initial plan: cursor anchored without a PR", "to", p.To)
 		record(ctx, res, 0)
 		return res, nil
 	}
@@ -254,7 +254,7 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 	if reconcile {
 		for _, c := range p.Reconcile.DeletionCandidates {
 			d.Logger.WarnContext(ctx, "deletion candidate: no routed source path is left, a human must remove or reroute the page",
-				"source", p.Source, "page", c.Path, "source_sha", c.SourceSHA)
+				"page", c.Path, "source_sha", c.SourceSHA)
 		}
 	}
 
@@ -263,9 +263,9 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 			return nil, err
 		}
 		if partial {
-			d.Logger.InfoContext(ctx, "no page changed: pages left, cursor kept", "source", p.Source, "to", p.To, "pages_left", p.Reconcile.PagesLeft)
+			d.Logger.InfoContext(ctx, "no page changed: pages left, cursor kept", "to", p.To, "pages_left", p.Reconcile.PagesLeft)
 		} else {
-			d.Logger.InfoContext(ctx, "no page changed: cursor advanced without a PR", "source", p.Source, "to", p.To)
+			d.Logger.InfoContext(ctx, "no page changed: cursor advanced without a PR", "to", p.To)
 		}
 		record(ctx, res, 0)
 		return res, nil
@@ -302,7 +302,7 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 		res.Action = ActionUpdated
 	}
 	res.PR = &PR{Number: pull.Number, URL: pull.URL}
-	d.Logger.InfoContext(ctx, "knowledge PR "+res.Action, "source", p.Source, "pr", pull.Number, "commit", commit, "pages", len(files))
+	d.Logger.InfoContext(ctx, "knowledge PR "+res.Action, "pr", pull.Number, "commit", commit, "pages", len(files))
 
 	if err := advance(); err != nil {
 		record(ctx, res, len(files))
