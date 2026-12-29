@@ -55,7 +55,7 @@ A model's `federation` block SHALL require `ruleID` and `organizationID`, MAY se
 
 `Source` status SHALL carry a `Ready` condition, the last run time and mode, the last cursor seen, the last PR, the last error, the last successful reconcile time, the last reconcile attempt time, the progress of a reconcile that runs in batches and the dropped pages. It SHALL carry a `Reconciled` condition that only a reconcile run changes: `False` with the failed stage as reason and the redacted error as message after a failed one, `True` after a successful one. A `plan` run that fails at the `plan` stage because only a reconcile can continue (the cursor diverged, or the range is incomplete; not a source HEAD behind the cursor), or at `write` because it has more `update` and `create` pages than `maxPages`, SHALL give `Ready` the reason `ReconcileRequired`. `Ready`'s transition time SHALL come from the controller clock. The controller SHALL never read the cursor from status.
 
-The dropped pages SHALL be a list of page path and drop reason, keyed by path, of every reason. An entry with the reason `over_budget` SHALL also hold the token limit the page was over, whether `write` or a bot PR regeneration dropped it, and SHALL keep it while no run replaces the entry. A run SHALL record its drops once `propose` succeeded, even when a later stage fails, and SHALL leave the list as it is otherwise. A reconcile run or batch whose `propose` succeeded SHALL replace, with its drops, the entries of the pages in the part of the path order it looked at; a `plan` run SHALL only add and update entries. The drops of a bot PR regeneration, and the pages it left out over the page limit with the reason `over_page_limit`, SHALL be added once the repair pushed, unless a reconcile of the same run looks at their page. The run's event SHALL name the pages the run dropped. Drops alone SHALL NOT make `Ready` `False`.
+The dropped pages SHALL be a list of page path and drop reason, keyed by path, of every reason. An entry with the reason `over_budget` SHALL also hold the token limit the page was over, whether `write` or a bot PR regeneration dropped it, and SHALL keep it while no run replaces the entry. An entry that a `plan` run or a regeneration replaces, whatever the new reason, SHALL keep the lowest limit recorded for the page; only the result of a reconcile that looked at the page SHALL replace that limit. A run SHALL record its drops once `propose` succeeded, even when a later stage fails, and SHALL leave the list as it is otherwise. A reconcile run or batch whose `propose` succeeded SHALL replace, with its drops, the entries of the pages in the part of the path order it looked at; a `plan` run SHALL only add and update entries. The drops of a bot PR regeneration, and the pages it left out over the page limit with the reason `over_page_limit`, SHALL be added once the repair pushed, unless a reconcile of the same run looks at their page. The run's event SHALL name the pages the run dropped. Drops alone SHALL NOT make `Ready` `False`.
 
 #### Scenario: Successful run status
 
@@ -149,8 +149,23 @@ The dropped pages SHALL be a list of page path and drop reason, keyed by path, o
 
 #### Scenario: Page over the page limit
 
-- **WHEN** a regeneration leaves a page out with `over_page_limit`
+- **WHEN** a regeneration leaves a page out with `over_page_limit` and its entry has no recorded limit
 - **THEN** its entry holds no token limit
+
+#### Scenario: Page dropped again for another reason
+
+- **WHEN** a page dropped over 16000 is dropped again by a `plan` run with `validation_failed`, or left out by a regeneration with `over_page_limit`
+- **THEN** its entry holds the new reason and 16000
+
+#### Scenario: Page dropped again over a higher limit
+
+- **WHEN** a page dropped over 16000 is dropped again by a `plan` run over 24000
+- **THEN** its entry holds 16000
+
+#### Scenario: Reconcile replaces the limit
+
+- **WHEN** a reconcile that looked at such a page drops it again
+- **THEN** its entry holds the reason of that drop and, only for `over_budget`, the current limit
 
 ### Requirement: Level-triggered runs
 
@@ -236,7 +251,7 @@ The receiver SHALL enqueue only for `push` to the default branch and `pull_reque
 
 ### Requirement: Run order
 
-A run SHALL repair the open bot PR, if any, then materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, load the routing map from the default branch, and call in order `plan.Build` (or `reconcile.Build` while a reconcile's progress is recorded, or when one is due by schedule, because `Ready` has reason `ReconcileRequired` or because of a raised token limit), `write.Run` and `propose.Run`. A raised token limit SHALL make a reconcile due, whatever the reconcile interval, `0s` included, while a dropped page with the reason `over_budget` has a recorded limit lower than the current `limits.maxTokensPerPage`, default included. An entry without a recorded limit SHALL NOT make one due. A reconcile SHALL plan at most `maxPages` `update` and `create` pages a run. One that leaves pages SHALL record its commit and position, and the next run SHALL continue at that commit after that position.
+A run SHALL repair the open bot PR, if any, then materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, load the routing map from the default branch, and call in order `plan.Build` (or `reconcile.Build` while a reconcile's progress is recorded, or when one is due by schedule, because `Ready` has reason `ReconcileRequired` or because of a raised token limit), `write.Run` and `propose.Run`. A raised token limit SHALL make a reconcile due, whatever the reconcile interval, `0s` included, while a dropped page, whatever its reason, has a recorded limit lower than the current `limits.maxTokensPerPage`, default included. An entry without a recorded limit SHALL NOT make one due. A reconcile SHALL plan at most `maxPages` `update` and `create` pages a run. One that leaves pages SHALL record its commit and position, and the next run SHALL continue at that commit after that position.
 
 #### Scenario: Open bot PR
 
@@ -296,6 +311,16 @@ A run SHALL repair the open bot PR, if any, then materialise the knowledge check
 #### Scenario: Limit not recorded
 
 - **WHEN** an `over_budget` entry has no limit, because an older release wrote it or an older CRD removed it
+- **THEN** it makes no reconcile due
+
+#### Scenario: Raised token limit after another drop
+
+- **WHEN** a page dropped over 16000 was dropped again by a `plan` run or a regeneration, and the limit is now 24000
+- **THEN** a reconcile is due, whatever the reason of the last drop
+
+#### Scenario: Never over the token limit
+
+- **WHEN** a page was only ever dropped for reasons other than `over_budget` and the token limit is raised
 - **THEN** it makes no reconcile due
 
 ### Requirement: Bot PR repair
