@@ -77,6 +77,16 @@ type page struct {
 	prov    provenance.Fields
 }
 
+// recordedPaths returns the union of source_paths and routed_paths, sorted.
+// Neither holds every path the page is built from: source_paths covers only
+// the last update, and routed_paths leaves out a file whose change was dropped.
+func (pg page) recordedPaths() []string {
+	out := append([]string{}, pg.prov.SourcePaths...)
+	out = append(out, pg.prov.RoutedPaths...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
 // comparison is the result of one compare call, cached per base.
 type comparison struct {
 	changed []plan.ChangedPath
@@ -176,9 +186,9 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 			if d.After != "" {
 				continue
 			}
-			if pg.exists && noneExist(pg.prov.SourcePaths, atTo) {
+			if recorded := pg.recordedPaths(); pg.exists && noneExist(recorded, atTo) {
 				p.Reconcile.DeletionCandidates = append(p.Reconcile.DeletionCandidates, plan.DeletionCandidate{
-					Path: path, SourceSHA: pg.prov.SourceSHA, SourcePaths: sorted(pg.prov.SourcePaths),
+					Path: path, SourceSHA: pg.prov.SourceSHA, SourcePaths: recorded,
 				})
 				d.Logger.WarnContext(ctx, "deletion candidate: no routed source path is left", "source", src.Repo, "page", path)
 			} else if pg.exists {
@@ -324,10 +334,8 @@ func selectPage(path string, pg page, m routing.PageMatch, src *routing.Source, 
 		return nil, nil
 	}
 	reason := plan.ReasonStale
-	for _, sp := range pg.prov.SourcePaths {
-		if renamedFrom[sp] {
-			reason = plan.ReasonRename
-		}
+	if slices.ContainsFunc(pg.recordedPaths(), func(sp string) bool { return renamedFrom[sp] }) {
+		reason = plan.ReasonRename
 	}
 	rp := entry(reason, plan.EvidenceHunks, base)
 	// The new paths are left out of the routed set the page records, so the
@@ -419,10 +427,4 @@ func noneExist(paths []string, at map[string]bool) bool {
 		}
 	}
 	return true
-}
-
-func sorted(in []string) []string {
-	out := append([]string{}, in...)
-	slices.Sort(out)
-	return out
 }

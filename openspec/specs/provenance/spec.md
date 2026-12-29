@@ -8,7 +8,7 @@ Defines the provenance frontmatter that every generated page carries and the `in
 
 ### Requirement: Provenance fields
 
-A generated page SHALL carry five top-level frontmatter keys: `source_repo` (`owner/name`), `source_sha` (the full 40-character commit SHA the page reflects, the plan's `to`), `source_paths` (sorted list of the source paths that routed to the page), `updated_at` (RFC 3339 UTC timestamp) and `generated_by` (`okf-operator/<version>/<model>`).
+A generated page SHALL carry five top-level frontmatter keys: `source_repo` (`owner/name`), `source_sha` (the full 40-character commit SHA the page reflects, the plan's `to`), `source_paths` (sorted list of the source paths of the page's last update, not of every source the page reflects), `updated_at` (RFC 3339 UTC timestamp) and `generated_by` (`okf-operator/<version>/<model>`).
 
 #### Scenario: Stamped page
 

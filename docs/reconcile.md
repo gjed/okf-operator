@@ -23,13 +23,15 @@ The pages considered are the route targets of the source and every `.md` page of
 | `source_sha` is an ancestor and routed files changed since                   | `update`, reason `stale` (or `rename`), evidence `hunks` from `source_sha`      |
 | As above, but the compare lists 300 or more files                            | `update`, reason `stale`, evidence `files`                                      |
 | `source_sha` equals `to`, or no routed file changed since, and none is new   | Not planned                                                                     |
-| No route matches a file at `to` and none of its `source_paths` exists        | Deletion candidate                                                              |
+| No route matches a file at `to` and no recorded path exists                  | Deletion candidate                                                              |
 
 A page the model leaves unchanged is not planned again: `write` re-stamps its provenance to `to` and records its `routed_paths`, so the next `reconcile` finds it current. See [Writing pages](write.md#pages-the-model-leaves-unchanged). The re-stamp is a frontmatter-only change in the bot PR, listed apart under "Provenance refreshed, content unchanged". Like every reconcile PR, it goes to a human.
 
 A cursor or a page `source_sha` that is ahead of `to` exits 1: `reconcile` never moves either back to an older commit, so pass a `--to` at or after the cursor.
 
-Reason `rename` means the compare reports one of the page's `source_paths` as the previous name of a renamed file. A route target whose frontmatter is malformed exits 1; other malformed bundle pages are skipped with a log line.
+A page's recorded paths are its `source_paths` and `routed_paths` together. `source_paths` alone covers only the last update, and `routed_paths` can leave out a file whose change was dropped. A page without `routed_paths` has only its `source_paths`.
+
+Reason `rename` means the compare reports one of the page's recorded paths as the previous name of a renamed file. A route target whose frontmatter is malformed exits 1; other malformed bundle pages are skipped with a log line.
 
 ### Widened routes
 
@@ -71,7 +73,7 @@ Every version 1 key keeps its meaning. `from` is the cursor `reconcile` read, em
 | --------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `cursor`              | `missing`, `head` (at `to`), `ancestor` (behind `to`) or `diverged` (diverged from `to`)                         |
 | `pages`               | One entry per plan page: `reason` (`backfill`, `stale`, `rename`, `widened`), `evidence`, `base`, `routed_paths` |
-| `deletion_candidates` | Pages whose sources are gone, with their `source_sha` and `source_paths`                                         |
+| `deletion_candidates` | Pages whose sources are gone, with their `source_sha` and, as `source_paths`, all their recorded paths           |
 | `pages_left`          | Only in a partial plan: the pages left to later batches                                                          |
 
 The [controller](controller.md#batches) limits a plan to `maxPages` `update` and `create` pages and continues after the last one in its next run. Such a partial plan carries `pages_left`, and `propose` leaves the cursor where it is. The `reconcile` command has no limit, so it never prints the key, and a `write` older than the key rejects a plan that carries it.

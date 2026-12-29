@@ -93,8 +93,9 @@ type ReconcilePage struct {
 	RoutedPaths []string `json:"routed_paths,omitzero"`
 }
 
-// DeletionCandidate is a page whose routes and source paths match nothing at
-// to. It is reported for a human and never deleted.
+// DeletionCandidate is a page whose routes and recorded paths match nothing at
+// to. SourcePaths is the union of the page's source_paths and routed_paths. It
+// is reported for a human and never deleted.
 type DeletionCandidate struct {
 	Path        string   `json:"path"`
 	SourceSHA   string   `json:"source_sha"`
