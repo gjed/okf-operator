@@ -483,7 +483,8 @@ type sourceData struct {
 // range with PR context; a reconcile plan has one range per page base, without
 // PR context, and whole files at to for pages with evidence files and for the
 // whole_paths of the others. A page with whole_paths also gets whole each file
-// whose patch is missing, so it needs no patch to be available.
+// whose patch is missing or larger than the file, so it needs no patch to be
+// available and its source data is never larger than its whole files.
 func fetchSource(ctx context.Context, p *plan.Plan, jobs []*job, d Deps) error {
 	if p.Reconcile == nil {
 		src, err := fetchRange(ctx, p, p.From, jobs, d, true)
@@ -512,30 +513,31 @@ func fetchSource(ctx context.Context, p *plan.Plan, jobs []*job, d Deps) error {
 		}
 		for _, j := range byBase[base] {
 			j.src = src
-			if len(j.whole) == 0 {
-				continue
-			}
-			for _, sp := range j.page.SourcePaths {
-				// The patch of an added binary file is empty, not missing.
-				if src.patches[sp] == "" {
-					j.whole[sp] = true
-				}
-			}
 		}
 	}
-	whole := map[string]bool{}
+	var whole []*job
 	for _, j := range jobs {
-		maps.Copy(whole, j.whole)
+		if len(j.whole) > 0 {
+			whole = append(whole, j)
+		}
 	}
 	if len(whole) == 0 {
 		return nil
 	}
-	files, err := d.Source.Files(ctx, p.Source, p.To, slices.Sorted(maps.Keys(whole)))
+	files, err := d.Source.Files(ctx, p.Source, p.To, sourcePaths(whole))
 	if err != nil {
 		return err
 	}
-	for _, j := range jobs {
+	for _, j := range whole {
 		j.src.files = files
+		for _, sp := range j.page.SourcePaths {
+			patch := j.src.patches[sp]
+			content, ok := files[sp]
+			// The patch of an added binary file is empty, not missing.
+			if patch == "" || ok && len(content) < len(patch) {
+				j.whole[sp] = true
+			}
+		}
 	}
 	return nil
 }

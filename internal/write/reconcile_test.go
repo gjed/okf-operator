@@ -145,7 +145,7 @@ func widenedEnv(t *testing.T, old string, compared ...map[string]any) (*env, *pl
 // one. Another page of the same base shares the compare call, and still gets
 // the patch of a path the widened page takes whole.
 func TestRunReconcileMixedEvidence(t *testing.T) {
-	e, p := widenedEnv(t, "Old file, now changed.\n", patched("src/new.go", srcPatchB), patched("src/old.go", srcPatchA))
+	e, p := widenedEnv(t, strings.Repeat("Old file, now changed.\n", 20), patched("src/new.go", srcPatchB), patched("src/old.go", srcPatchA))
 	p.Pages = append(p.Pages, updatePage("product/b.md", "src/new.go"))
 	p.Reconcile.Pages = append(p.Reconcile.Pages, hunksEntry("product/b.md", testCursor))
 	e.llm.push(respond("NO_CHANGE"), respond("NO_CHANGE"))
@@ -178,8 +178,8 @@ func TestRunReconcileMixedEvidence(t *testing.T) {
 			contents++
 		}
 	}
-	if compares != 1 || contents != 1 {
-		t.Errorf("compare calls = %d, file reads = %d, want 1 and 1", compares, contents)
+	if compares != 1 || contents != 2 {
+		t.Errorf("compare calls = %d, file reads = %d, want 1 and 2", compares, contents)
 	}
 }
 
@@ -216,6 +216,44 @@ func TestRunReconcileMixedMissingPatch(t *testing.T) {
 			user := e.llm.requests()[0].User
 			if !strings.Contains(user, "Full content of src/old.go:\n\n"+tc.old) || strings.Contains(user, "Diff of") {
 				t.Errorf("prompt does not hold the changed file whole:\n%s", user)
+			}
+		})
+	}
+}
+
+// A rewritten file has a patch larger than itself. On a widened page it goes
+// whole then, so the page costs no more than its whole files. A file that
+// cannot go whole keeps its patch.
+func TestRunReconcileMixedLargePatch(t *testing.T) {
+	cases := map[string]struct {
+		old   string
+		patch string
+		whole bool
+	}{
+		"rewritten file": {
+			old:   strings.Repeat("new line\n", 2700),
+			patch: "@@ -1,2700 +1,2700 @@\n" + strings.Repeat("-old line\n", 2700) + strings.Repeat("+new line\n", 2700),
+			whole: true,
+		},
+		"not text": {old: "a\x00b", patch: srcPatchA},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			e, p := widenedEnv(t, tc.old, patched("src/old.go", tc.patch))
+			e.llm.push(respond("NO_CHANGE"))
+			rep, err := e.run(p, maxTokens(16000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pg := rep.Pages[0]; pg.Result == ResultDropped {
+				t.Fatalf("page = %+v, want a model call", pg)
+			}
+			user := e.llm.requests()[0].User
+			if whole := strings.Contains(user, "Full content of src/old.go:\n\n"+tc.old); whole != tc.whole {
+				t.Errorf("changed file whole = %t, want %t", whole, tc.whole)
+			}
+			if patch := strings.Contains(user, "Diff of src/old.go:\n\n"+tc.patch); patch == tc.whole {
+				t.Errorf("changed file as patch = %t, want %t", patch, !tc.whole)
 			}
 		})
 	}

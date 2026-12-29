@@ -4,7 +4,7 @@
 
 ### Requirement: Diff hunks per page
 
-For each page, `write` SHALL send the model the compare patches of that page's `source_paths` only, less the `whole_paths` of its version 2 entry, compared from the plan's `from`, or for a version 2 page with evidence `hunks` from the page's `base`, to `to`, with one compare call per distinct base. When the patch of any of those paths is missing or truncated, the page SHALL be dropped with reason `patch_unavailable` and no model call SHALL be made for it. On a page with `whole_paths`, a path whose patch is missing, truncated or empty SHALL be sent as a whole file instead.
+For each page, `write` SHALL send the model the compare patches of that page's `source_paths` only, less the `whole_paths` of its version 2 entry, compared from the plan's `from`, or for a version 2 page with evidence `hunks` from the page's `base`, to `to`, with one compare call per distinct base. When the patch of any of those paths is missing or truncated, the page SHALL be dropped with reason `patch_unavailable` and no model call SHALL be made for it. On a page with `whole_paths`, a path whose patch is missing, truncated, empty or larger than the file SHALL be sent as a whole file instead. A file that cannot be sent whole SHALL keep a patch that is not missing, truncated or empty.
 
 #### Scenario: Truncated patch
 
@@ -25,6 +25,11 @@ For each page, `write` SHALL send the model the compare patches of that page's `
 
 - **WHEN** a page has `source_paths: [src/a.go, src/b.go]` and `whole_paths: [src/b.go]`, and the compare API returns no `patch` for `src/a.go`
 - **THEN** the prompt holds the content of both files at `to`
+
+#### Scenario: Patch larger than the file on a page with whole paths
+
+- **WHEN** a page has `source_paths: [src/a.go, src/b.go]` and `whole_paths: [src/b.go]`, and every line of `src/a.go` changed, so its patch is larger than its content at `to`
+- **THEN** the prompt holds the content of both files at `to` and no patch
 
 ### Requirement: Reconcile plan validation
 
@@ -56,7 +61,7 @@ For each page with evidence `files` of a version 2 plan, `write` SHALL send the 
 
 #### Scenario: Widened page with a changed file
 
-- **WHEN** a version 2 page has evidence `hunks`, `source_paths: [src/a.go, src/b.go]` and `whole_paths: [src/b.go]`
+- **WHEN** a version 2 page has evidence `hunks`, `source_paths: [src/a.go, src/b.go]` and `whole_paths: [src/b.go]`, and the patch of `src/a.go` is smaller than the file
 - **THEN** its prompt holds the patch of `src/a.go` and the content of `src/b.go` at `to`, and not the content of `src/a.go`
 
 ### Requirement: Whole files are never partial
