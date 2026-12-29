@@ -55,7 +55,7 @@ A model's `federation` block SHALL require `ruleID` and `organizationID`, MAY se
 
 `Source` status SHALL carry a `Ready` condition, the last run time and mode, the last cursor seen, the last PR, the last error, the last successful reconcile time, the last reconcile attempt time, the progress of a reconcile that runs in batches and the dropped pages. It SHALL carry a `Reconciled` condition that only a reconcile run changes: `False` with the failed stage as reason and the redacted error as message after a failed one, `True` after a successful one. A `plan` run that fails at the `plan` stage because only a reconcile can continue (the cursor diverged, or the range is incomplete; not a source HEAD behind the cursor), or at `write` because it has more `update` and `create` pages than `maxPages`, SHALL give `Ready` the reason `ReconcileRequired`. `Ready`'s transition time SHALL come from the controller clock. The controller SHALL never read the cursor from status.
 
-The dropped pages SHALL be a list of page path and drop reason, keyed by path, of every reason. A run SHALL record its drops once `propose` succeeded, even when a later stage fails, and SHALL leave the list as it is otherwise. A reconcile run or batch whose `propose` succeeded SHALL replace, with its drops, the entries of the pages in the part of the path order it looked at; a `plan` run SHALL only add and update entries. The drops of a bot PR regeneration, and the pages it left out over the page limit with the reason `over_page_limit`, SHALL be added once the repair pushed, unless a reconcile of the same run looks at their page. The run's event SHALL name the pages the run dropped. Drops alone SHALL NOT make `Ready` `False`.
+The dropped pages SHALL be a list of page path and drop reason, keyed by path, of every reason. An entry with the reason `over_budget` SHALL also hold the token limit the page was over, whether `write` or a bot PR regeneration dropped it, and SHALL keep it while no run replaces the entry. A run SHALL record its drops once `propose` succeeded, even when a later stage fails, and SHALL leave the list as it is otherwise. A reconcile run or batch whose `propose` succeeded SHALL replace, with its drops, the entries of the pages in the part of the path order it looked at; a `plan` run SHALL only add and update entries. The drops of a bot PR regeneration, and the pages it left out over the page limit with the reason `over_page_limit`, SHALL be added once the repair pushed, unless a reconcile of the same run looks at their page. The run's event SHALL name the pages the run dropped. Drops alone SHALL NOT make `Ready` `False`.
 
 #### Scenario: Successful run status
 
@@ -142,9 +142,19 @@ The dropped pages SHALL be a list of page path and drop reason, keyed by path, o
 - **WHEN** a later batch succeeds
 - **THEN** the entries of pages before or after its part of the path order stay as they were
 
+#### Scenario: Limit recorded
+
+- **WHEN** a `plan` run, a reconcile run or a bot PR regeneration drops a page with `over_budget` under a limit of 16000
+- **THEN** its entry holds 16000, also after the limit changes and a run does not touch the page
+
+#### Scenario: Page over the page limit
+
+- **WHEN** a regeneration leaves a page out with `over_page_limit`
+- **THEN** its entry holds no token limit
+
 ### Requirement: Level-triggered runs
 
-A webhook SHALL only enqueue a `Source`. While a reconcile's progress is recorded, a run SHALL do nothing but requeue until the next batch is due, and SHALL requeue no later than then. The run after the last of several batches SHALL follow after one second. Every other run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a positive requeue no longer than the requeue interval and no longer than the time to the next scheduled reconcile, reconcile retry or recovery reconcile, with a minimum of one second for a recovery reconcile and for the pending retry of a due reconcile, unless the last reconcile failed and its attempt time is not recorded. A run of a `Source` whose `KnowledgeBase` is missing SHALL requeue after the requeue interval.
+A webhook SHALL only enqueue a `Source`. While a reconcile's progress is recorded, a run SHALL do nothing but requeue until the next batch is due, and SHALL requeue no later than then. The run after the last of several batches SHALL follow after one second. Every other run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a positive requeue no longer than the requeue interval and no longer than the time to the next scheduled reconcile, reconcile retry, recovery reconcile or reconcile that a raised token limit makes due, with a minimum of one second for the last two and for the pending retry of a due reconcile, unless the last reconcile failed and its attempt time is not recorded. A run of a `Source` whose `KnowledgeBase` is missing SHALL requeue after the requeue interval.
 
 #### Scenario: Periodic requeue without webhook
 
@@ -186,6 +196,11 @@ A webhook SHALL only enqueue a `Source`. While a reconcile's progress is recorde
 - **WHEN** the source HEAD moves while the batches run
 - **THEN** the run one second after the last batch is a `plan` that picks the commit up
 
+#### Scenario: Raised limit is noticed
+
+- **WHEN** `limits.maxTokensPerPage` of a `KnowledgeBase` is raised and no webhook arrives
+- **THEN** a `Source` with a page dropped over the lower limit runs, as a reconcile, within the requeue interval
+
 ### Requirement: Webhook receiver
 
 `POST /webhook` SHALL verify `X-Hub-Signature-256` with HMAC-SHA256 and a constant-time comparison against each `KnowledgeBase` webhook secret, SHALL reject bodies over 5 MiB with 413, and SHALL answer 401 and enqueue nothing when the header is missing or matches no secret. It SHALL drop events from a matching knowledge base's knowledge repo and from the writer or review App's bot user.
@@ -221,7 +236,7 @@ The receiver SHALL enqueue only for `push` to the default branch and `pull_reque
 
 ### Requirement: Run order
 
-A run SHALL repair the open bot PR, if any, then materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, load the routing map from the default branch, and call in order `plan.Build` (or `reconcile.Build` while a reconcile's progress is recorded, or when one is due by schedule or because `Ready` has reason `ReconcileRequired`), `write.Run` and `propose.Run`. A reconcile SHALL plan at most `maxPages` `update` and `create` pages a run. One that leaves pages SHALL record its commit and position, and the next run SHALL continue at that commit after that position.
+A run SHALL repair the open bot PR, if any, then materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, load the routing map from the default branch, and call in order `plan.Build` (or `reconcile.Build` while a reconcile's progress is recorded, or when one is due by schedule, because `Ready` has reason `ReconcileRequired` or because of a raised token limit), `write.Run` and `propose.Run`. A raised token limit SHALL make a reconcile due, whatever the reconcile interval, `0s` included, while a dropped page with the reason `over_budget` has a recorded limit lower than the current `limits.maxTokensPerPage`, default included. An entry without a recorded limit SHALL NOT make one due. A reconcile SHALL plan at most `maxPages` `update` and `create` pages a run. One that leaves pages SHALL record its commit and position, and the next run SHALL continue at that commit after that position.
 
 #### Scenario: Open bot PR
 
@@ -257,6 +272,31 @@ A run SHALL repair the open bot PR, if any, then materialise the knowledge check
 
 - **WHEN** the first `maxPages` pages in path order are dropped on every run
 - **THEN** the next batch starts after them
+
+#### Scenario: Raised token limit
+
+- **WHEN** a page was dropped with `over_budget` under 16000 and the limit is now 24000
+- **THEN** the next run is a reconcile before `reconcileInterval` has passed; it writes the page, removes the entry and sets `lastReconcileTime`
+
+#### Scenario: Raised token limit without a schedule
+
+- **WHEN** the same happens to a `Source` with `reconcileInterval: 0s`
+- **THEN** the next run is a reconcile
+
+#### Scenario: Page still over the raised limit
+
+- **WHEN** that reconcile drops the page again
+- **THEN** the entry holds the new limit and the page waits for the schedule
+
+#### Scenario: Unchanged or lowered token limit
+
+- **WHEN** the current limit is equal to or lower than the recorded one
+- **THEN** the page is not retried before the schedule
+
+#### Scenario: Limit not recorded
+
+- **WHEN** an `over_budget` entry has no limit, because an older release wrote it or an older CRD removed it
+- **THEN** it makes no reconcile due
 
 ### Requirement: Bot PR repair
 
@@ -418,9 +458,11 @@ A run that moved no head and pushes nothing SHALL only gate the head again, with
 
 ### Requirement: Failed reconcile backoff
 
-After a failed reconcile run, at any stage, the next run of that `Source` SHALL be a `plan` run, and the reconcile SHALL be retried after a backoff derived from status: the time the reconcile was overdue when the attempt finished, at least the requeue interval and at most 24h. A reconcile interval of `0s` SHALL disable these retries too.
+After a failed reconcile run, at any stage, the next run of that `Source` SHALL be a `plan` run, and the reconcile SHALL be retried after a backoff derived from status: the time the reconcile was overdue when the attempt finished, at least the requeue interval and at most 24h. A reconcile interval of `0s` SHALL disable these retries too, except those of a reconcile that a raised token limit makes due.
 
 While `Ready` has reason `ReconcileRequired`, a reconcile SHALL run at once, though not within 5 minutes of the last reconcile run, if none was attempted since `Ready` turned `False`, else after a backoff counted the same way from that time, whatever the reconcile interval, `0s` included. A webhook meanwhile SHALL run `plan`.
+
+A reconcile that a raised token limit makes due SHALL, while `Reconciled` is `False`, be retried after a backoff counted the same way from when `Reconciled` turned `False`, and that backoff SHALL hold past the time of the next scheduled reconcile. A failure that leaves the dropped pages as they were SHALL leave it due.
 
 #### Scenario: Plan follows a failed reconcile
 
@@ -452,9 +494,19 @@ While `Ready` has reason `ReconcileRequired`, a reconcile SHALL run at once, tho
 - **WHEN** the controller restarts while a recovery reconcile is pending
 - **THEN** it runs when it would have run without the restart
 
+#### Scenario: Raised token limit keeps failing
+
+- **WHEN** every reconcile that a raised token limit makes due fails before `propose` succeeded, with `requeueInterval: 1h`
+- **THEN** each is followed by a `plan` run, the waits are 1h, 1h, 2h, 4h, 8h, 16h and then 24h each, also with `reconcileInterval: 0s`, and the entry stays
+
+#### Scenario: Raised token limit after an earlier failure
+
+- **WHEN** the limit is raised while `Reconciled` is `False`
+- **THEN** the reconcile waits for the backoff counted from when `Reconciled` turned `False`
+
 ### Requirement: Spaced reconcile batches
 
-Batches of one reconcile SHALL start at least 5 minutes after the previous one finished, and so SHALL a reconcile that a `plan` run asks for after the last reconcile run. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. Progress of another source or knowledge repo SHALL NOT be continued. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
+Batches of one reconcile SHALL start at least 5 minutes after the previous one finished, and so SHALL a reconcile that a `plan` run or a raised token limit asks for after the last reconcile run. A limit raised between two batches SHALL NOT disturb them. No `plan` run SHALL come between them. A batch that fails SHALL clear the progress and follow the failed reconcile backoff; the retry starts at the source HEAD and the first page. A missing `KnowledgeBase` SHALL NOT clear it. Progress of another source or knowledge repo SHALL NOT be continued. A partial batch SHALL NOT be subject to the backoff of an earlier failure.
 
 #### Scenario: Earlier failure
 
@@ -480,6 +532,21 @@ Batches of one reconcile SHALL start at least 5 minutes after the previous one f
 
 - **WHEN** the installed `Source` CRD does not have the progress field
 - **THEN** each reconcile run starts at the first page, where pages already pushed are current, and the cursor moves only with a run that leaves no page
+
+#### Scenario: Token limit raised right after a reconcile
+
+- **WHEN** the token limit is raised 2 minutes after a reconcile run dropped a page over it
+- **THEN** runs before the 5 minutes are over are `plan` runs, and the first one after is a reconcile
+
+#### Scenario: Token limit raised between batches
+
+- **WHEN** a batch dropped a page and the token limit is raised before the next batch
+- **THEN** the batches go on to the last one, and another reconcile starts 5 minutes after it
+
+#### Scenario: Later batch fails after the retry
+
+- **WHEN** a batch retried the page of a raised token limit and a later batch fails
+- **THEN** the entry is already replaced, so the raised limit makes no further reconcile due
 
 ### Requirement: Workload identity federation
 
