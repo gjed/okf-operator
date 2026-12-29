@@ -47,14 +47,14 @@ Each reply must be a valid OKF concept page: frontmatter that is a YAML mapping,
 
 `write` stamps these frontmatter keys on every changed and created page after the model replies, overwriting anything the model wrote under the same keys:
 
-| Key            | Value                                            |
-| -------------- | ------------------------------------------------ |
-| `source_repo`  | Plan `source`, `owner/name`                      |
-| `source_sha`   | Plan `to`, the full commit SHA the page reflects |
-| `source_paths` | The page's routed source paths, sorted           |
-| `updated_at`   | Time of the run, RFC 3339 UTC                    |
-| `generated_by` | `okf-operator/<version>/<model>`                 |
-| `routed_paths` | The source files the page reflects, sorted       |
+| Key            | Value                                              |
+| -------------- | -------------------------------------------------- |
+| `source_repo`  | Plan `source`, `owner/name`                        |
+| `source_sha`   | Plan `to`, the full commit SHA the page reflects   |
+| `source_paths` | The source paths of the page's last update, sorted |
+| `updated_at`   | Time of the run, RFC 3339 UTC                      |
+| `generated_by` | `okf-operator/<version>/<model>`                   |
+| `routed_paths` | The source files the whole page reflects, sorted   |
 
 `routed_paths` is what lets `reconcile` notice a route widened to unchanged files; see [Reconciling a source](reconcile.md#widened-routes). `write` sets it to the reconcile entry's `routed_paths` when the plan has one. Otherwise it takes the page's current `routed_paths`, adds the page's `source_paths` and drops the files the plan's `changed_paths` report as removed or renamed away. A created page records its `source_paths`. A page that has no `routed_paths` yet keeps none, and a model-written value is removed. The current page goes into the prompt without `routed_paths`, so a broad route does not count against `--max-tokens-per-page`.
 
