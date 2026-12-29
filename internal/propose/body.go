@@ -16,6 +16,15 @@ import (
 const MaxBody = 65536
 
 const (
+	// maxCandidatePaths is the most source paths a section lists for one
+	// deletion candidate: a broadly routed page can record thousands.
+	maxCandidatePaths = 20
+	// maxCandidateBytes bounds the deletion candidates of one section, so they
+	// leave room for the rest of the body.
+	maxCandidateBytes = MaxBody / 2
+)
+
+const (
 	markerPrefix = "<!-- okf:range "
 	omittedTag   = "<!-- okf:omitted -->"
 )
@@ -95,17 +104,39 @@ func reconcileSection(p *plan.Plan, rep *write.Report) string {
 	}
 	if len(p.Reconcile.DeletionCandidates) > 0 {
 		fmt.Fprintf(&b, "\nDeletion candidates: no routed source path of these pages exists at `%s`. They were not deleted; remove or reroute them by hand.\n\n", short(p.To))
-		for _, c := range p.Reconcile.DeletionCandidates {
-			fmt.Fprintf(&b, "- `%s`", c.Path)
-			if c.SourceSHA != "" {
-				fmt.Fprintf(&b, " from `%s`", short(c.SourceSHA))
-			}
-			if len(c.SourcePaths) > 0 {
-				fmt.Fprintf(&b, ", source paths `%s`", strings.Join(c.SourcePaths, "`, `"))
-			}
-			b.WriteString("\n")
+		b.WriteString(candidateList(p.Reconcile.DeletionCandidates))
+	}
+	return b.String()
+}
+
+// candidateList lists the deletion candidates up to maxCandidateBytes and
+// counts the rest, which the log of propose names.
+func candidateList(candidates []plan.DeletionCandidate) string {
+	var b strings.Builder
+	for i, c := range candidates {
+		line := candidateLine(c)
+		if b.Len()+len(line) > maxCandidateBytes {
+			fmt.Fprintf(&b, "- and %d more, named in the `propose` log\n", len(candidates)-i)
+			break
+		}
+		b.WriteString(line)
+	}
+	return b.String()
+}
+
+func candidateLine(c plan.DeletionCandidate) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "- `%s`", c.Path)
+	if c.SourceSHA != "" {
+		fmt.Fprintf(&b, " from `%s`", short(c.SourceSHA))
+	}
+	if n := len(c.SourcePaths); n > 0 {
+		fmt.Fprintf(&b, ", source paths `%s`", strings.Join(c.SourcePaths[:min(n, maxCandidatePaths)], "`, `"))
+		if n > maxCandidatePaths {
+			fmt.Fprintf(&b, " and %d more", n-maxCandidatePaths)
 		}
 	}
+	b.WriteString("\n")
 	return b.String()
 }
 

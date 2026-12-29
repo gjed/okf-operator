@@ -86,7 +86,7 @@ The [controller](controller.md#batches) limits a plan to `maxPages` `update` and
 
 ## Deletion candidates
 
-A deletion candidate is never deleted or moved. It is listed in the `reconcile` output, in the reconcile section of the bot PR body, and in a warning `propose` logs. When no page changed, `propose` opens no PR, so the output and the log are the only places it appears. Remove the page or fix its route by hand.
+A deletion candidate is never deleted or moved. It is listed in the `reconcile` output, in the reconcile section of the bot PR body, and in a warning `propose` logs. When no page changed, `propose` opens no PR, so the output and the log are the only places it appears. The PR body lists at most 20 source paths per candidate and at most 32 KiB of candidates, and counts the rest. The log names every candidate, and the plan holds every path. Remove the page or fix its route by hand.
 
 ## Running it
 

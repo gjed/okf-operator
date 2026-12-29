@@ -14,6 +14,7 @@ A page records its sources in two keys. `source_paths` holds the paths of the la
 
 - Use the union, not `routed_paths` alone. A page updated after a dropped change can hold a file only in `source_paths`, and a page without `routed_paths` has nothing else.
 - List the union under the candidate's `source_paths` instead of a new key. A person decides from that list whether the page can go, and an older `write` or `propose` rejects a plan with an unknown key.
+- Cut the candidates in the PR body, not in the plan. A broadly routed page can record thousands of paths, and GitHub rejects a body over 65,536 characters after the branch was pushed. The log still names every candidate.
 
 ## Risks / Trade-offs
 
