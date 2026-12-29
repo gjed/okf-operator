@@ -57,13 +57,13 @@ func runPropose(ctx context.Context, env Env, args []string) error {
 	}
 
 	secrets := &github.Secrets{}
-	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets))
 	fail := func(err error) error { return errors.New(secrets.Redact(err.Error())) }
 
 	p, err := readPlan(*planFile, nil)
 	if err != nil {
 		return fail(err)
 	}
+	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets)).With("source", p.Source)
 	rep, err := readReport(*reportFile, env.Stdin)
 	if err != nil {
 		return fail(err)

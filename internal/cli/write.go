@@ -74,13 +74,13 @@ func runWrite(ctx context.Context, env Env, args []string) error {
 	secrets.Add(apiKey)
 	// Unused in App mode, but never let it reach a log.
 	secrets.Add(os.Getenv(github.EnvToken))
-	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets))
 	fail := func(err error) error { return errors.New(secrets.Redact(err.Error())) }
 
 	p, err := readPlan(*planFile, env.Stdin)
 	if err != nil {
 		return fail(err)
 	}
+	logger := slog.New(github.NewRedactingHandler(env.Logger.Handler(), secrets)).With("source", p.Source)
 	clients, err := github.NewProvider(cfg, writeAccess(p.Source), secrets, logger)
 	if err != nil {
 		return fail(err)

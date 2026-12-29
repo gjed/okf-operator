@@ -566,7 +566,7 @@ func fetchRange(ctx context.Context, p *plan.Plan, base string, jobs []*job, d D
 	prs, omitted := capPullRequests(prs, MaxPRContextBytes)
 	if omitted > 0 {
 		d.Logger.InfoContext(ctx, "PR context over its budget: oldest pull requests left out of the prompts",
-			"source", p.Source, "omitted", omitted, "kept", len(prs))
+			"omitted", omitted, "kept", len(prs))
 	}
 	return &sourceData{patches: rng.Patches, prs: prs, omitted: omitted}, nil
 }

@@ -119,7 +119,7 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 				return nil, fmt.Errorf("bot PR #%d cannot be regenerated: the body records no source range", pull.Number)
 			}
 			in.Logger.InfoContext(ctx, "bot PR range cannot be used: regenerating from provenance",
-				"source", in.Source, "pr", pull.Number, "to", to, "reason", rangeErr.Error())
+				"pr", pull.Number, "to", to, "reason", rangeErr.Error())
 		}
 		if rg, err = in.Regenerate(ctx, conflicts, from, to); err != nil {
 			return nil, fmt.Errorf("bot PR #%d: %w", pull.Number, err)
@@ -142,7 +142,7 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 	}
 	repaired(ctx, in.Source, RepairRegenerate)
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("okf.propose.repair.conflicts", len(conflicts)))
-	in.Logger.InfoContext(ctx, "bot PR repaired: default branch merged in", "source", in.Source, "pr", pull.Number,
+	in.Logger.InfoContext(ctx, "bot PR repaired: default branch merged in", "pr", pull.Number,
 		"commit", out.Head, "conflicts", len(conflicts), "regenerated", len(files))
 	if _, err := in.Knowledge.EditPR(ctx, pull.Number, appendSection(pull.Body, repairNote(in.DefBranch, in.DefHead, from, to, conflicts, rg))); err != nil {
 		return out, err

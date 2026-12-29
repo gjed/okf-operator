@@ -156,7 +156,7 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 			return nil, fmt.Errorf("cursor %s is ahead of %s: %w", from, p.To, ErrRollback)
 		case errors.Is(c.err, plan.ErrDiverged):
 			p.Reconcile.Cursor = plan.CursorDiverged
-			d.Logger.WarnContext(ctx, "cursor diverged: propose re-anchors it at the reconciled commit", "source", src.Repo, "cursor", from, "to", p.To)
+			d.Logger.WarnContext(ctx, "cursor diverged: propose re-anchors it at the reconciled commit", "cursor", from, "to", p.To)
 		case c.err == nil || errors.Is(c.err, plan.ErrIncomplete):
 			p.Reconcile.Cursor = plan.CursorAncestor
 		default:
@@ -190,9 +190,9 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 				p.Reconcile.DeletionCandidates = append(p.Reconcile.DeletionCandidates, plan.DeletionCandidate{
 					Path: path, SourceSHA: pg.prov.SourceSHA, SourcePaths: recorded,
 				})
-				d.Logger.WarnContext(ctx, "deletion candidate: no routed source path is left", "source", src.Repo, "page", path)
+				d.Logger.WarnContext(ctx, "deletion candidate: no routed source path is left", "page", path)
 			} else if pg.exists {
-				d.Logger.InfoContext(ctx, "page has no routed path at the reconciled commit but its source paths remain", "source", src.Repo, "page", path)
+				d.Logger.InfoContext(ctx, "page has no routed path at the reconciled commit but its source paths remain", "page", path)
 			}
 			continue
 		}
@@ -222,7 +222,7 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 		}
 		p.Pages = append(p.Pages, entry.page)
 		p.Reconcile.Pages = append(p.Reconcile.Pages, entry.rp)
-		attrs := []any{"source", src.Repo, "page", path, "reason", entry.rp.Reason, "evidence", entry.rp.Evidence}
+		attrs := []any{"page", path, "reason", entry.rp.Reason, "evidence", entry.rp.Evidence}
 		if n := len(entry.rp.WholePaths); n > 0 {
 			attrs = append(attrs, "whole_paths", n)
 		}
