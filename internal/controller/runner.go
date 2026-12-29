@@ -51,13 +51,19 @@ func limits(kb *v1alpha1.KnowledgeBase) (maxPages, maxTokensPerPage int) {
 	return cmp.Or(int(l.MaxPages), DefaultMaxPages), cmp.Or(int(l.MaxTokensPerPage), DefaultMaxTokensPerPage)
 }
 
-// droppedPages are the pages rep dropped.
-func droppedPages(rep *write.Report) []v1alpha1.DroppedPage {
+// droppedPages are the pages rep, written with kb's limits, dropped.
+func droppedPages(rep *write.Report, kb *v1alpha1.KnowledgeBase) []v1alpha1.DroppedPage {
+	_, maxTokensPerPage := limits(kb)
 	var out []v1alpha1.DroppedPage
 	for _, pg := range rep.Pages {
-		if pg.Result == write.ResultDropped {
-			out = append(out, v1alpha1.DroppedPage{Path: pg.Path, Reason: pg.Reason})
+		if pg.Result != write.ResultDropped {
+			continue
 		}
+		d := v1alpha1.DroppedPage{Path: pg.Path, Reason: pg.Reason}
+		if pg.Reason == write.ReasonOverBudget {
+			d.MaxTokensPerPage = int32(maxTokensPerPage)
+		}
+		out = append(out, d)
 	}
 	return out
 }
@@ -351,7 +357,7 @@ func (r *run) pipeline(ctx context.Context) error {
 					tree := reconcile.GitHubTree{Clients: srcRead}
 					rg, err := r.regenerate(ctx, rm, differ, tree, writer, repairDir, conflicts, from, to)
 					if err == nil {
-						dropped = droppedPages(rg.Report)
+						dropped = droppedPages(rg.Report, kb)
 						for _, l := range rg.Left {
 							if l.Reason == propose.LeftOverLimit {
 								dropped = append(dropped, v1alpha1.DroppedPage{Path: l.Path, Reason: l.Reason})
@@ -440,7 +446,7 @@ func (r *run) pipeline(ctx context.Context) error {
 	if p.Reconcile != nil {
 		r.examined(ctx, differ, p, progress)
 	}
-	r.out.Dropped = droppedPages(rep)
+	r.out.Dropped = droppedPages(rep, kb)
 	if res.CursorAdvanced {
 		r.out.Cursor = res.To
 	}
