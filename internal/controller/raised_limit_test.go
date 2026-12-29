@@ -258,3 +258,33 @@ func TestRaisedLimitWithoutKnowledgeBase(t *testing.T) {
 		t.Fatalf("requeue = %v, want the requeue interval", after)
 	}
 }
+
+// A page dropped again before a reconcile looked at it keeps its lowest limit,
+// so the raised one still makes a reconcile due.
+func TestRaisedLimitSurvivesALaterDrop(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	at := metav1.NewTime(now.Add(-time.Minute))
+	page := func(reason string) []v1alpha1.DroppedPage {
+		return []v1alpha1.DroppedPage{{Path: "b", Reason: reason}}
+	}
+	for name, out := range map[string]Outcome{
+		"plan, another reason":   {Dropped: page("validation_failed")},
+		"repair, another reason": {RepairDropped: page("over_page_limit")},
+		"plan, over new limit":   {Dropped: []v1alpha1.DroppedPage{overBudget(24000)}},
+		"plan, no limit":         {Dropped: []v1alpha1.DroppedPage{overBudget(0)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := newSource("api", "acme/api", "kb", now)
+			src.Status.LastReconcileAttemptTime = &at // so the first run is a plan
+			src.Status.DroppedPages = mergeDropped([]v1alpha1.DroppedPage{overBudget(16000)}, out)
+			if got := src.Status.DroppedPages; len(got) != 1 || got[0].MaxTokensPerPage != 16000 {
+				t.Fatalf("droppedPages = %+v", got)
+			}
+			kb := knowledgeBase("kb", "acme/kb")
+			kb.Spec.Limits = &v1alpha1.Limits{MaxTokensPerPage: 24000}
+			if m := mode(src, kb, now.Add(time.Hour)); m != v1alpha1.ModeReconcile {
+				t.Errorf("mode = %s", m)
+			}
+		})
+	}
+}
