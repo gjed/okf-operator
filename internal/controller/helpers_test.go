@@ -136,6 +136,6 @@ func newReconciler(c client.Client, p Pipeline, now time.Time) (*SourceReconcile
 	logs := &syncBuffer{}
 	return &SourceReconciler{
 		Client: c, Pipeline: p, Recorder: rec, Tracker: NewTracker(), Logger: testLogger(logs),
-		Now: func() time.Time { return now },
+		Now: func() time.Time { return now }, Moved: newMovedBackoff(),
 	}, rec, logs
 }

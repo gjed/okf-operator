@@ -150,7 +150,10 @@ func (r *run) fail(stage string, err error) error {
 	// Only plan runs reach the write stage with too many pages: a reconcile
 	// runs in batches, and a repair fails at its own stage.
 	required := stage == StagePlan && reconcileRequired(err) || stage == StageWrite && errors.Is(err, write.ErrTooManyPages)
-	return &RunError{Stage: stage, Msg: r.secrets.Redact(err.Error()), ReconcileRequired: required}
+	return &RunError{
+		Stage: stage, Msg: r.secrets.Redact(err.Error()), ReconcileRequired: required,
+		HeadMoved: errors.Is(err, propose.ErrHeadMoved),
+	}
 }
 
 // reconcileRequired reports whether a reconcile can continue where plan
