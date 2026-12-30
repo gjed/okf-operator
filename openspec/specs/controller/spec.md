@@ -169,7 +169,7 @@ The dropped pages SHALL be a list of page path and drop reason, keyed by path, o
 
 ### Requirement: Level-triggered runs
 
-A webhook SHALL only enqueue a `Source`. While a reconcile's progress is recorded, a run SHALL do nothing but requeue until the next batch is due, and SHALL requeue no later than then. The run after the last of several batches SHALL follow after one second. Every other run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a positive requeue no longer than the requeue interval and no longer than the time to the next scheduled reconcile, reconcile retry, recovery reconcile or reconcile that a raised token limit makes due, with a minimum of one second for the last two and for the pending retry of a due reconcile, unless the last reconcile failed and its attempt time is not recorded. A run of a `Source` whose `KnowledgeBase` is missing SHALL requeue after the requeue interval.
+A webhook SHALL only enqueue a `Source`. While a reconcile's progress is recorded, a run SHALL do nothing but requeue until the next batch is due, and SHALL requeue no later than then. The run after the last of several batches SHALL follow after one second. Every other run SHALL plan from the `kb-state` cursor to the source HEAD, and every reconcile SHALL return a positive requeue no longer than the requeue interval and no longer than the time to the next scheduled reconcile, reconcile retry, recovery reconcile or reconcile that a raised token limit makes due, with a minimum of one second for the last two and for the pending retry of a due reconcile, unless the last reconcile failed and its attempt time is not recorded. A run that failed because the knowledge repo moved SHALL requeue sooner, see "Retry after the knowledge repo moved". A run of a `Source` whose `KnowledgeBase` is missing SHALL requeue after the requeue interval.
 
 #### Scenario: Periodic requeue without webhook
 
@@ -357,12 +357,22 @@ Runs of `Source`s that share a knowledge repo SHALL never overlap. A `Source` wh
 
 ### Requirement: Dismiss stale approvals
 
-A run that pushes nothing SHALL gate the bot PR head again, without a review, when that head is the one the controller last pushed, it still holds the plan behind it and the run's repair did not move the head (see "Repaired head is reviewed and approved again"). When a gate run fails on head H, the controller SHALL dismiss, with the review App, every approving review the review App posted on commit H.
+A run that pushes nothing SHALL gate the bot PR head again, without a review, when that head is the one the controller last pushed, it still holds the plan behind it and the run's repair did not move the head (see "Repaired head is reviewed and approved again"). It SHALL NOT gate, review or approve anything, also not after a repair, when `propose` found the PR's head moved or the PR no longer open: the controller holds no plan for what is there now. When a gate run fails on head H, the controller SHALL dismiss, with the review App, every approving review the review App posted on commit H.
 
 #### Scenario: Gate fails on an approved head
 
 - **WHEN** the review App approved head H, and a later run that repairs nothing and pushes nothing gates H again and the gate fails
 - **THEN** that approval is dismissed through `PUT /repos/{owner}/{repo}/pulls/{n}/reviews/{id}/dismissals`, and nothing is reviewed or approved
+
+#### Scenario: Own bot PR merged during the run
+
+- **WHEN** a run that started from the bot PR's head pushes nothing and the PR was merged meanwhile
+- **THEN** the run succeeds and nothing is gated, reviewed or approved
+
+#### Scenario: Head moved during the run
+
+- **WHEN** a run pushes nothing and the bot PR's head moved off the commit the run started from
+- **THEN** nothing is gated, reviewed or approved
 
 ### Requirement: Secrets never leak
 
@@ -440,7 +450,7 @@ A failed dismissal SHALL fail the run at the stage `dismiss`, and a run that fai
 
 ### Requirement: Repaired head is reviewed and approved again
 
-When a run's repair moved the bot PR head, by update-branch or by the regeneration commit over the PR's range or without a conflicting page, and `propose` pushes nothing, the controller SHALL run the gate, review and approval on the repaired head as it does after a push, with the plan remembered for the head, instead of only gating it again. The review SHALL cover the plan of the PR's whole range. When `propose` pushes new commits the run SHALL review and approve once. A run that regenerated pages from their provenance SHALL NOT gate, review or approve the head, whether or not `propose` pushes, so the PR goes to a human.
+When a run's repair moved the bot PR head, by update-branch or by the regeneration commit over the PR's range or without a conflicting page, and `propose` pushes nothing and finds the PR still open at that head, the controller SHALL run the gate, review and approval on the repaired head as it does after a push, with the plan remembered for the head, instead of only gating it again. The review SHALL cover the plan of the PR's whole range. When `propose` pushes new commits the run SHALL review and approve once. A run that regenerated pages from their provenance SHALL NOT gate, review or approve the head, whether or not `propose` pushes, so the PR goes to a human.
 
 #### Scenario: Behind PR updated, nothing new to propose
 
@@ -603,3 +613,41 @@ The writer's exchange SHALL happen at the `credentials` stage and the reviewer's
 
 - **WHEN** the exchange or the model endpoint echoes the request in an error
 - **THEN** neither the ServiceAccount token nor the access token appears in logs, events, status or spans, also in a run that uses a cached access token
+
+### Requirement: Retry after the knowledge repo moved
+
+When `propose` fails because the knowledge repo moved, the bot PR was no longer open or the fast-forward of the bot branch was refused, the controller SHALL requeue the `Source` after 30 seconds, doubled up to 1 hour for each further run in a row that fails this way, but never later than it would requeue otherwise. A run that ends in any other way and the deletion of the `Source` SHALL reset the wait. A restart MAY reset it.
+
+#### Scenario: Unrelated merge during a run
+
+- **WHEN** a merge that touches neither a page of the plan nor `.kb/` lands on the default branch while the model writes a page
+- **THEN** the run succeeds with one model call for that page, and the PR holds the page
+
+#### Scenario: Same page merged during a run
+
+- **WHEN** a merge changes a page of the plan, or a file under `.kb/`, while the model writes
+- **THEN** the run fails with reason `ProposeFailed`, the cursor stays, and the next run starts 30 seconds later on the new head
+
+#### Scenario: Repeated failures
+
+- **WHEN** three runs in a row fail this way, the next one succeeds and the one after it fails this way again
+- **THEN** the waits after the failed runs are 30 seconds, 1 minute, 2 minutes and 30 seconds
+
+#### Scenario: Short requeue interval
+
+- **WHEN** `requeueInterval` is 45 seconds and a second run in a row fails this way
+- **THEN** the requeue delay is 45 seconds
+
+#### Scenario: Other failure
+
+- **WHEN** `propose` fails because GitHub is down
+- **THEN** the requeue delay is the one of any failed run
+
+### Requirement: A run that lost its pages is a failed run
+
+The stage, the `Ready` reason `ProposeFailed`, the event and the metrics of a run that failed because the knowledge repo moved SHALL be those of any failed `propose`. A reconcile run that fails this way SHALL count as a failed reconcile, see "Failed reconcile backoff".
+
+#### Scenario: Reconcile run
+
+- **WHEN** a scheduled reconcile run fails this way
+- **THEN** the run 30 seconds later is a `plan`, and the reconcile waits for its own backoff
