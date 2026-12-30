@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/flowcontrol"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -48,6 +49,10 @@ const (
 	// SIMPLIFIED: fixed, at most 12 batches an hour per Source. Upgrade path:
 	// a field in KnowledgeBase spec.limits.
 	batchInterval = 5 * time.Minute
+	// movedRetryDelay and maxMovedRetryDelay bound the wait after a run that
+	// failed because the knowledge repo moved while it was writing.
+	movedRetryDelay    = 30 * time.Second
+	maxMovedRetryDelay = time.Hour
 )
 
 // SourceReconciler runs Sources. Runs of Sources that share a knowledge repo
@@ -61,8 +66,17 @@ type SourceReconciler struct {
 	Logger      *slog.Logger
 	Now         func() time.Time
 	BusyRequeue time.Duration
+	// Moved counts, per Source, the runs in a row that failed because the
+	// knowledge repo moved. Set it with newMovedBackoff. It is kept in memory:
+	// a restart runs every Source at once anyway.
+	Moved *flowcontrol.Backoff
 
 	locks keyedLock
+}
+
+// newMovedBackoff doubles the wait from movedRetryDelay to maxMovedRetryDelay.
+func newMovedBackoff() *flowcontrol.Backoff {
+	return flowcontrol.NewBackOff(movedRetryDelay, maxMovedRetryDelay)
 }
 
 // keyedLock is a set of non-blocking locks, one per key.
@@ -274,6 +288,7 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Client.Get(ctx, req.NamespacedName, src); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.Tracker.forget(req.String())
+			r.Moved.Reset(req.String())
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -286,6 +301,7 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 		runErr := &RunError{Stage: StageKnowledgeBase, Msg: fmt.Sprintf("KnowledgeBase %s not found", kbKey.Name)}
+		r.Moved.Reset(req.String())
 		// Not next: a due retry cannot run without the KnowledgeBase.
 		return ctrl.Result{RequeueAfter: requeueInterval(src)}, r.finish(ctx, src, v1alpha1.ModePlan, now, Outcome{}, runErr)
 	}
@@ -353,6 +369,14 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		r.Tracker.atHead(req.String(), src.Spec.Repository, r.Now())
 	}
 
+	moved := runErr != nil && runErr.HeadMoved
+	if moved {
+		// Its own clock, not r.Now: it stamps the entry with it.
+		r.Moved.Next(req.String(), r.Moved.Clock.Now())
+	} else {
+		r.Moved.Reset(req.String())
+	}
+
 	var finishErr error
 	if runErr != nil {
 		finishErr = runErr
@@ -366,7 +390,11 @@ func (r *SourceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: minRetryDelay}, nil
 	}
 	// Re-read the schedule from the updated status.
-	return ctrl.Result{RequeueAfter: next(src, kb, r.Now())}, nil
+	after := next(src, kb, r.Now())
+	if moved {
+		after = min(after, r.Moved.Get(req.String()))
+	}
+	return ctrl.Result{RequeueAfter: after}, nil
 }
 
 // finish writes the run's status and event. src is updated in place.

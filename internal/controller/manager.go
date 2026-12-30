@@ -128,7 +128,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 	rec := &SourceReconciler{
 		Client: mgr.GetClient(), Pipeline: pipeline, Recorder: mgr.GetEventRecorder("okf-operator"),
-		Tracker: tracker, Logger: o.Logger, Now: time.Now,
+		Tracker: tracker, Logger: o.Logger, Now: time.Now, Moved: newMovedBackoff(),
 	}
 	queue := make(chan event.GenericEvent, enqueueBuffer)
 	// Status updates do not change the generation, so a run's own status

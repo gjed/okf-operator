@@ -78,6 +78,9 @@ type RunError struct {
 	Msg   string
 	// ReconcileRequired is true when only a reconcile run can get past the failure.
 	ReconcileRequired bool
+	// HeadMoved is true when propose failed because the knowledge repo moved
+	// during the run, so a new run soon is likely to succeed.
+	HeadMoved bool
 }
 
 func (e *RunError) Error() string { return e.Stage + ": " + e.Msg }
