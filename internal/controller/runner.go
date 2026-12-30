@@ -455,6 +455,11 @@ func (r *run) pipeline(ctx context.Context) error {
 	}
 	r.out.Proposed = res.Action == propose.ActionOpened || res.Action == propose.ActionUpdated
 	if !r.out.Proposed {
+		// h.base is no longer the PR's head, or the PR is closed: there is no
+		// plan for what is there now.
+		if res.HeadMoved {
+			return nil
+		}
 		// Nothing was pushed: gate the head with the plan behind it, so a
 		// policy change on the base dismisses an approval that no longer
 		// holds. A head this run's repair moved lost the approval of the old

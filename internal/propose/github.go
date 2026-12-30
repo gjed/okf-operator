@@ -67,7 +67,7 @@ func (g GitHubKnowledge) OpenPull(ctx context.Context, head, base string) (*Pull
 }
 
 func pull(pr *gogithub.PullRequest) *Pull {
-	return &Pull{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Body: pr.GetBody(), HeadSHA: pr.GetHead().GetSHA()}
+	return &Pull{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Body: pr.GetBody(), HeadSHA: pr.GetHead().GetSHA(), Open: pr.GetState() == "open"}
 }
 
 // Tree implements Knowledge.

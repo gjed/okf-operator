@@ -397,6 +397,19 @@ func (f *Fake) SetPullBody(repo string, n int, body string) {
 	}
 }
 
+// SetPullState closes or reopens pull request number n of repo, for one added
+// with AddPullRequest or opened through the API. mergedAt is the RFC 3339 merge
+// time of a merged one, else empty. It moves no branch.
+func (f *Fake) SetPullState(repo string, n int, state, mergedAt string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.gitRepo(repo).pulls {
+		if p.Number == n {
+			p.State, p.MergedAt = state, mergedAt
+		}
+	}
+}
+
 func (f *Fake) nextPull() int {
 	f.pullSeq++
 	return f.pullSeq

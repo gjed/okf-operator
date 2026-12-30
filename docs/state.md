@@ -55,6 +55,12 @@ A source with no cursor is never backfilled by `plan`. The first run only anchor
 | Cursor differs from `from`, or exists already | Exit 1 before any write: another run moved it, re-run `plan`           |
 | Cursor changed between read and write         | GitHub answers 409 or 422, exit 1; the other run's cursor is kept      |
 
+The cursor also stays at `from`, with exit 1, when the knowledge repo moved since the checkout and the run cannot be kept:
+
+- A page of the plan or a file under `.kb/` differs between the checkout commit and the head the commit would go on. This is checked before any write, also when there is nothing to commit. Any other move is fine, and the commit goes on the new head.
+- GitHub refuses to fast-forward the bot branch, because it moved or was deleted.
+- The bot PR was merged or closed before its body was updated. The commit is then on the branch of a closed PR and may never reach the default branch. The next run starts from the default branch and resets the bot branch.
+
 Each advance is one commit on `kb-state`: `okf: advance cursor for <owner>/<name> to <sha>`.
 
 The cursor moves when `propose` pushes, not when the PR merges, so it is ahead of the knowledge repo's default branch for as long as a bot PR is open. It never moves backwards. When the open bot PR falls behind the default branch or conflicts with it, the controller repairs the PR before the run builds on it, and neither repair reads or writes the cursor: see [Repairing a bot PR](#repairing-a-bot-pr).

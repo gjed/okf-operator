@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 
@@ -28,6 +29,11 @@ const (
 	ActionNone    = "none"
 )
 
+// ErrHeadMoved reports that the knowledge repo is no longer at the commit the
+// pages were written on, and that they cannot be kept: write has to run again
+// on the new head. The cursor is where it was.
+var ErrHeadMoved = errors.New("the knowledge repo moved since the checkout")
+
 // Result is the JSON document `propose` prints. Field order is the output order.
 type Result struct {
 	Version        int    `json:"version"`
@@ -39,6 +45,9 @@ type Result struct {
 	PR             *PR    `json:"pr"`
 	Commit         string `json:"commit"`
 	CursorAdvanced bool   `json:"cursor_advanced"`
+	// HeadMoved is true when Deps.Base is no longer the head the run was
+	// proposed on. It is for the controller and not part of the document.
+	HeadMoved bool `json:"-"`
 }
 
 // PR identifies the bot PR in the result.
@@ -47,12 +56,13 @@ type PR struct {
 	URL    string `json:"url"`
 }
 
-// Pull is an open bot PR as the knowledge repo reports it.
+// Pull is a bot PR as the knowledge repo reports it.
 type Pull struct {
 	Number  int
 	URL     string
 	Body    string
 	HeadSHA string
+	Open    bool // neither closed nor merged
 }
 
 // Entry is one blob or symlink of a knowledge repo tree.
@@ -78,7 +88,7 @@ type Knowledge interface {
 	MoveBranch(ctx context.Context, branch, sha string, fastForward bool) error
 	// OpenPR opens a PR from head into base.
 	OpenPR(ctx context.Context, title, head, base, body string) (*Pull, error)
-	// EditPR replaces the body of PR number.
+	// EditPR replaces the body of PR number, open or not.
 	EditPR(ctx context.Context, number int, body string) (*Pull, error)
 }
 
@@ -182,7 +192,9 @@ func Agree(p *plan.Plan, rep *write.Report) error {
 }
 
 // Run proposes the pages rep marks changed, created or restamped and advances the cursor. All
-// reads happen before the first write, and the cursor moves last. A reconcile
+// reads happen before the first write, and the cursor moves last. When the
+// knowledge repo moved past d.Base, the run is proposed on the new head if
+// nothing it depends on changed, else it fails with ErrHeadMoved. A reconcile
 // plan always takes the PR flow: its pages are not tied to the cursor range.
 // A partial reconcile plan, one with pages left, never moves the cursor.
 func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result, error) {
@@ -233,18 +245,30 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 	if err != nil {
 		return nil, err
 	}
+	// target is the parent of the new commit.
+	target := defHead
 	if pull != nil {
 		res.PR = &PR{Number: pull.Number, URL: pull.URL}
-		if d.Base != pull.HeadSHA {
-			return nil, fmt.Errorf("bot PR #%d is open: check out %s at %s and re-run write, not %s", pull.Number, branch, pull.HeadSHA, d.Base)
-		}
-	} else if d.Base != defHead {
-		return nil, fmt.Errorf("no bot PR is open: check out %s at %s and re-run write, not %s", defBranch, defHead, d.Base)
+		target = pull.HeadSHA
 	}
 
 	tree, err := d.Knowledge.Tree(ctx, d.Base)
 	if err != nil {
 		return nil, err
+	}
+	if target != d.Base {
+		targetTree, err := d.Knowledge.Tree(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if !sameInputs(p, tree, targetTree) {
+			if pull != nil {
+				return nil, fmt.Errorf("%w: bot PR #%d is open: check out %s at %s and re-run write, not %s", ErrHeadMoved, pull.Number, branch, target, d.Base)
+			}
+			return nil, fmt.Errorf("%w: no bot PR is open: check out %s at %s and re-run write, not %s", ErrHeadMoved, defBranch, target, d.Base)
+		}
+		res.HeadMoved = true
+		d.Logger.InfoContext(ctx, "knowledge repo moved since the checkout: no page of the run changed, proposing on the new head", "from", d.Base, "to", target)
 	}
 	files, err := Verify(d.KnowledgeDir, tree, pagesWith(rep, write.ResultChanged, write.ResultRestamped), pagesWith(rep, write.ResultCreated))
 	if err != nil {
@@ -282,11 +306,15 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 		sec, msg = section(p, rep, numbers, total, listed), commitMessage(p, numbers)
 	}
 
-	commit, err := d.Knowledge.Commit(ctx, d.Base, files, msg)
+	commit, err := d.Knowledge.Commit(ctx, target, files, msg)
 	if err != nil {
 		return nil, err
 	}
 	if err := d.Knowledge.MoveBranch(ctx, branch, commit, pull != nil); err != nil {
+		if pull != nil && status(err) == http.StatusUnprocessableEntity {
+			// The branch moved, or merging the PR deleted it.
+			return nil, fmt.Errorf("%w: %w", ErrHeadMoved, err)
+		}
 		return nil, err
 	}
 	res.Commit = commit
@@ -299,6 +327,10 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 		if pull, err = d.Knowledge.EditPR(ctx, pull.Number, appendSection(pull.Body, sec)); err != nil {
 			return nil, err
 		}
+		if !pull.Open {
+			// The commit may have missed the merge, so the cursor must not pass it.
+			return nil, fmt.Errorf("%w: bot PR #%d was merged or closed before %s was added to it", ErrHeadMoved, pull.Number, commit)
+		}
 		res.Action = ActionUpdated
 	}
 	res.PR = &PR{Number: pull.Number, URL: pull.URL}
@@ -310,6 +342,25 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 	}
 	record(ctx, res, len(files))
 	return res, nil
+}
+
+// sameInputs reports whether what a run of p reads and replaces has the same
+// entries, or is absent, in both trees: the plan's pages, whatever their state,
+// and .kb/, which holds the profile and the templates.
+func sameInputs(p *plan.Plan, a, b map[string]Entry) bool {
+	for _, pg := range p.Pages {
+		if a[pg.Path] != b[pg.Path] {
+			return false
+		}
+	}
+	for _, tree := range []map[string]Entry{a, b} {
+		for path := range tree {
+			if strings.HasPrefix(path, ".kb/") && a[path] != b[path] {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func pagesWith(rep *write.Report, results ...string) map[string]bool {
