@@ -151,7 +151,7 @@ The PR body section for a run SHALL link every merged source PR that introduced 
 
 ### Requirement: Cursor advances last
 
-`propose` SHALL advance the source cursor from `from` to `to` only after the branch update and the PR open or update succeed. A failed branch update or PR call SHALL exit 1 with the cursor unchanged, and so SHALL a PR that GitHub returns as no longer open when its body is updated: the commit may have missed the merge. An initial version 1 plan SHALL write only the cursor and SHALL open no PR. A run whose report has no `changed`, `created` or `restamped` page SHALL make no commit and open or update no PR, and SHALL advance the cursor, unless its plan has pages left. A version 1 plan with `from` equal to `to` SHALL change nothing.
+`propose` SHALL advance the source cursor from `from` to `to` only after the branch update and the PR open or update succeed. A failed branch update or PR call SHALL exit 1 with the cursor unchanged, and so SHALL a PR that GitHub returns as no longer open when its body is updated: the commit may have missed the merge. `propose` SHALL then put that PR's earlier body back, so the range is not recorded as declined, and a failure to do so SHALL only be logged. An initial version 1 plan SHALL write only the cursor and SHALL open no PR. A run whose report has no `changed`, `created` or `restamped` page SHALL make no commit and open or update no PR, and SHALL advance the cursor, unless its plan has pages left. A version 1 plan with `from` equal to `to` SHALL change nothing.
 
 #### Scenario: Push fails
 
@@ -162,6 +162,11 @@ The PR body section for a run SHALL link every merged source PR that introduced 
 
 - **WHEN** the bot PR is open when `propose` looks for it and merged before its body is updated
 - **THEN** `propose` exits 1, the cursor still holds `from`, and the next run on the default branch resets the bot branch and opens a new PR
+
+#### Scenario: PR closed without merging before its update
+
+- **WHEN** the bot PR is open when `propose` looks for it and closed without merging before its body is updated
+- **THEN** `propose` exits 1, the cursor still holds `from`, and the PR's body has no marker for the range of this run
 
 #### Scenario: Branch moved before the push
 

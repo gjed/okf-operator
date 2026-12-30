@@ -59,7 +59,7 @@ The cursor also stays at `from`, with exit 1, when the knowledge repo moved sinc
 
 - A page of the plan or a file under `.kb/` differs between the checkout commit and the head the commit would go on. This is checked before any write, also when there is nothing to commit. Any other move is fine, and the commit goes on the new head.
 - GitHub refuses to fast-forward the bot branch, because it moved or was deleted.
-- The bot PR was merged or closed before its body was updated. The commit is then on the branch of a closed PR and may never reach the default branch. The next run starts from the default branch and resets the bot branch.
+- The bot PR was merged or closed before its body was updated. The commit is then on the branch of a closed PR and may never reach the default branch. `propose` puts the PR's earlier body back, so the range is not recorded as [declined](#declined-ranges). The next run starts from the default branch and resets the bot branch.
 
 Each advance is one commit on `kb-state`: `okf: advance cursor for <owner>/<name> to <sha>`.
 
