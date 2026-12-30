@@ -188,6 +188,9 @@ func TestRunPRMergedBeforeEdit(t *testing.T) {
 	if c := f.cursor(); c != testFrom+"\n" {
 		t.Fatalf("cursor = %q, want from", c)
 	}
+	if b := f.fake.PullRequests(testKB)[0].Body; b != "intro\n" {
+		t.Fatalf("body = %q, want the one from before the run", b)
+	}
 
 	f.fake.SetHook(nil)
 	f.base = f.fake.Ref(testKB, "main")
@@ -197,6 +200,37 @@ func TestRunPRMergedBeforeEdit(t *testing.T) {
 	}
 	if res.Action != ActionOpened || res.PR.Number == n || !slices.Equal(f.fake.Parents(testKB, res.Commit), []string{f.base}) || f.cursor() != testTo+"\n" {
 		t.Fatalf("next run: result = %+v, cursor = %q", res, f.cursor())
+	}
+}
+
+// A PR closed without merging keeps no trace of the run: the controller
+// records the ranges in its body as declined. Failing to restore the body
+// does not hide why the run failed.
+func TestRunPRClosedBeforeEdit(t *testing.T) {
+	for name, restoreFails := range map[string]bool{"body restored": false, "restore fails": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			n := f.openBotPR(t)
+			path, edits := fmt.Sprintf("/repos/acme/kb/pulls/%d", n), 0
+			f.fake.SetHook(func(r *http.Request) {
+				if r.Method != http.MethodPatch || r.URL.Path != path {
+					return
+				}
+				edits++
+				if edits == 1 {
+					f.fake.SetPullState(testKB, n, "closed", "")
+				} else if restoreFails {
+					f.fake.FailStatus["PATCH "+path] = http.StatusBadGateway
+				}
+			})
+			_, err := Run(t.Context(), f.plan, f.rep, f.deps(t))
+			if !errors.Is(err, ErrHeadMoved) || f.cursor() != testFrom+"\n" {
+				t.Fatalf("err = %v, cursor = %q: want ErrHeadMoved and the cursor at from", err, f.cursor())
+			}
+			if b := f.fake.PullRequests(testKB)[0].Body; (b == "intro\n") == restoreFails {
+				t.Fatalf("body = %q", b)
+			}
+		})
 	}
 }
 

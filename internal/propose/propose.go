@@ -324,13 +324,20 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 		}
 		res.Action = ActionOpened
 	} else {
-		if pull, err = d.Knowledge.EditPR(ctx, pull.Number, appendSection(pull.Body, sec)); err != nil {
+		edited, err := d.Knowledge.EditPR(ctx, pull.Number, appendSection(pull.Body, sec))
+		if err != nil {
 			return nil, err
 		}
-		if !pull.Open {
+		if !edited.Open {
+			// Take the section back: the controller records the ranges in the
+			// body of a PR closed without merging as declined.
+			if _, err := d.Knowledge.EditPR(ctx, pull.Number, pull.Body); err != nil {
+				d.Logger.WarnContext(ctx, "restore the body of a PR that is no longer open", "pr", pull.Number, "err", err)
+			}
 			// The commit may have missed the merge, so the cursor must not pass it.
 			return nil, fmt.Errorf("%w: bot PR #%d was merged or closed before %s was added to it", ErrHeadMoved, pull.Number, commit)
 		}
+		pull = edited
 		res.Action = ActionUpdated
 	}
 	res.PR = &PR{Number: pull.Number, URL: pull.URL}
