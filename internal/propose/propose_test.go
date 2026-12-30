@@ -197,9 +197,9 @@ func TestRunWrongBase(t *testing.T) {
 		}
 		assertNoWrites(t, f)
 	})
-	t.Run("default branch moved", func(t *testing.T) {
+	t.Run("page changed on the default branch", func(t *testing.T) {
 		f := newFixture(t)
-		f.fake.SetFile(testKB, "main", "docs/new.md", "x")
+		f.fake.SetFile(testKB, "main", "docs/a.md", "x")
 		_, err := Run(t.Context(), f.plan, f.rep, f.deps(t))
 		if err == nil || !strings.Contains(err.Error(), "check out main at "+f.fake.Ref(testKB, "main")) {
 			t.Fatalf("err = %v", err)
