@@ -66,6 +66,19 @@ func (g GitHubKnowledge) OpenPull(ctx context.Context, head, base string) (*Pull
 	return pull(prs[0]), nil
 }
 
+// ReadPull implements Repairer.
+func (g GitHubKnowledge) ReadPull(ctx context.Context, number int) (*Pull, error) {
+	c, owner, name, err := g.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	pr, _, err := c.PullRequests.Get(ctx, owner, name, number)
+	if err != nil {
+		return nil, fmt.Errorf("read PR #%d in %s: %w", number, g.Repo, err)
+	}
+	return pull(pr), nil
+}
+
 // pull converts pr. GitHub stores a body with the line endings it was sent
 // with, so CRLF becomes LF here, for every reader of the body.
 func pull(pr *gogithub.PullRequest) *Pull {
@@ -150,9 +163,12 @@ func (g GitHubKnowledge) CommitMerge(ctx context.Context, parents []string, reus
 		}
 		entries = append(entries, &gogithub.TreeEntry{Path: new(p), Mode: new(mode), Type: new("blob"), SHA: blob.SHA})
 	}
-	tree, _, err := c.Git.CreateTree(ctx, owner, name, parent.GetTree().GetSHA(), entries)
-	if err != nil {
-		return "", fmt.Errorf("create knowledge tree: %w", err)
+	// A rebuild can end up at the default branch's version of every page.
+	tree := parent.GetTree()
+	if len(entries) > 0 {
+		if tree, _, err = c.Git.CreateTree(ctx, owner, name, tree.GetSHA(), entries); err != nil {
+			return "", fmt.Errorf("create knowledge tree: %w", err)
+		}
 	}
 	commitParents := make([]*gogithub.Commit, 0, len(parents))
 	for _, p := range parents {

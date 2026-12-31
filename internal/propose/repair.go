@@ -17,7 +17,7 @@ import (
 )
 
 // Regenerated is what a RegenerateFunc wrote: the plan it ran write for
-// (conflicting pages only), the conflicting pages it left out of that plan,
+// (for a repair, conflicting pages only), the pages it left out of that plan,
 // the write report and the checkout of the default branch head that write
 // changed. Full is the plan of the whole range, nil when the pages were
 // regenerated from their provenance.
@@ -29,7 +29,7 @@ type Regenerated struct {
 	Dir    string
 }
 
-// LeftPage is a conflicting page that was not given to write, so it keeps the
+// LeftPage is a page that was not given to write. In a repair it keeps the
 // default branch's version. Reason is a reconcile.Skip reason or
 // LeftOverLimit.
 type LeftPage struct {
@@ -43,7 +43,9 @@ const LeftOverLimit = "over_page_limit"
 // default branch head, so the page the model updates is the default branch's
 // version. It plans them over the source range from..to, or from their
 // provenance at to when from is empty (the PR's range cannot be used) or the
-// range cannot be planned.
+// range cannot be planned. For a rebuild it gets every path the PR changed,
+// and plans every page of the range, or the paths among these that are routed
+// pages, up to date or not.
 type RegenerateFunc func(ctx context.Context, conflicts []string, from, to string) (*Regenerated, error)
 
 // Repairer is what Repair needs of the knowledge repo.
@@ -53,6 +55,8 @@ type Repairer interface {
 	CommitMerge(ctx context.Context, parents []string, reuse map[string]*Entry, files map[string]File, message string) (string, error)
 	MoveBranch(ctx context.Context, branch, sha string, fastForward bool) error
 	EditPR(ctx context.Context, number int, body string) (*Pull, error)
+	// ReadPull reads PR number, open or not.
+	ReadPull(ctx context.Context, number int) (*Pull, error)
 }
 
 // RepairInput is what Repair works on: the open bot PR as the run read it
@@ -64,17 +68,25 @@ type RepairInput struct {
 	DefBranch, DefHead string
 	Regenerate         RegenerateFunc
 	Logger             *slog.Logger
+
+	// rebuild is set by Rebuild: every page of the PR is regenerated.
+	rebuild bool
 }
 
-// Repaired is the outcome of Repair.
+// Repaired is the outcome of Repair and Rebuild.
 type Repaired struct {
 	// Head is the new head of the bot branch: a commit whose parents are the
 	// default branch head and the old PR head.
 	Head string
 	// Conflicts are the pages both branches changed, regenerated or not.
 	Conflicts []string
-	// Plan is the plan of the PR's whole range, nil when no page conflicted
-	// or the pages were regenerated from their provenance.
+	// Kept are the pages of a rebuild that keep the old PR head's version, in
+	// path order. A person may have edited them, so no plan describes the new
+	// head when there are any.
+	Kept []string
+	// Plan is the plan of the PR's whole range, nil when no page conflicted in
+	// a repair, the pages were regenerated from their provenance or Kept is
+	// not empty.
 	Plan *plan.Plan
 	// FromProvenance is true when the pages were regenerated from their
 	// provenance, so no plan describes the new head.
@@ -108,11 +120,17 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 	}
 	conflicts, take := diffTrees(baseTree, defTree, headTree)
 	out := &Repaired{Conflicts: conflicts}
+	kind, pages := RepairRegenerate, conflicts
+	if in.rebuild {
+		kind, pages = RepairRebuild, slices.Sorted(maps.Keys(take))
+		pages = append(pages, conflicts...)
+		slices.Sort(pages)
+	}
 
 	files := map[string]File{}
 	var rg *Regenerated
 	var from, to string
-	if len(conflicts) > 0 {
+	if in.rebuild || len(conflicts) > 0 {
 		var rangeErr error
 		if from, to, rangeErr = PRRange(pull.Body); rangeErr != nil {
 			if to = lastRangeEnd(pull.Body); to == "" {
@@ -121,10 +139,15 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 			in.Logger.InfoContext(ctx, "bot PR range cannot be used: regenerating from provenance",
 				"pr", pull.Number, "to", to, "reason", rangeErr.Error())
 		}
-		if rg, err = in.Regenerate(ctx, conflicts, from, to); err != nil {
+		if rg, err = in.Regenerate(ctx, pages, from, to); err != nil {
 			return nil, fmt.Errorf("bot PR #%d: %w", pull.Number, err)
 		}
-		if files, err = regeneratedFiles(rg, conflicts, defTree); err != nil {
+		if !in.rebuild {
+			if err := CheckCoverage(rg.Plan, rg.Left, conflicts); err != nil {
+				return nil, fmt.Errorf("bot PR #%d: %w", pull.Number, err)
+			}
+		}
+		if files, err = regeneratedFiles(rg, defTree); err != nil {
 			return nil, fmt.Errorf("bot PR #%d: %w", pull.Number, err)
 		}
 		out.Plan, out.FromProvenance = rg.Full, rg.Full == nil
@@ -134,17 +157,28 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 	}
 
 	msg := repairMessage(in.DefBranch, Branch(in.Source), from, to, rg)
+	note := func() string { return repairNote(in.DefBranch, in.DefHead, from, to, conflicts, rg) }
+	if in.rebuild {
+		if take = keptEntries(rg, take); len(take) > 0 {
+			out.Kept, out.Plan = slices.Sorted(maps.Keys(take)), nil
+		}
+		msg = rebuildMessage(in.DefBranch, Branch(in.Source), from, to, rg)
+		note = func() string { return rebuildNote(in.DefBranch, in.DefHead, from, to, pages, out.Kept, rg) }
+	}
 	if out.Head, err = in.Knowledge.CommitMerge(ctx, []string{in.DefHead, pull.HeadSHA}, take, files, msg); err != nil {
 		return nil, err
 	}
 	if err := in.Knowledge.MoveBranch(ctx, Branch(in.Source), out.Head, true); err != nil {
 		return nil, err
 	}
-	repaired(ctx, in.Source, RepairRegenerate)
+	repaired(ctx, in.Source, kind)
 	trace.SpanFromContext(ctx).SetAttributes(attribute.Int("okf.propose.repair.conflicts", len(conflicts)))
-	in.Logger.InfoContext(ctx, "bot PR repaired: default branch merged in", "pr", pull.Number,
+	in.Logger.InfoContext(ctx, "bot PR repaired: default branch merged in", "pr", pull.Number, "repair", kind,
 		"commit", out.Head, "conflicts", len(conflicts), "regenerated", len(files))
-	if _, err := in.Knowledge.EditPR(ctx, pull.Number, appendSection(pull.Body, repairNote(in.DefBranch, in.DefHead, from, to, conflicts, rg))); err != nil {
+	if in.rebuild {
+		return out, addNote(ctx, in.Knowledge, pull.Number, note())
+	}
+	if _, err := in.Knowledge.EditPR(ctx, pull.Number, appendSection(withBox(pull.Body), note())); err != nil {
 		return out, err
 	}
 	return out, nil
@@ -216,13 +250,10 @@ func CheckCoverage(p *plan.Plan, left []LeftPage, conflicts []string) error {
 	return nil
 }
 
-// regeneratedFiles checks that rg covers exactly the conflicting pages, as
-// planned or left out, and returns the content to commit for each page write
-// changed, restamped or created, verified against the default branch tree.
-func regeneratedFiles(rg *Regenerated, conflicts []string, def map[string]Entry) (map[string]File, error) {
-	if err := CheckCoverage(rg.Plan, rg.Left, conflicts); err != nil {
-		return nil, err
-	}
+// regeneratedFiles checks that the report of rg is that of its plan and
+// returns the content to commit for each page write changed, restamped or
+// created, verified against the default branch tree.
+func regeneratedFiles(rg *Regenerated, def map[string]Entry) (map[string]File, error) {
 	if err := Agree(rg.Plan, rg.Report); err != nil {
 		return nil, err
 	}
@@ -244,11 +275,14 @@ func repairMessage(defBranch, branch, from, to string, rg *Regenerated) string {
 	if rg == nil || len(rg.Plan.Pages) == 0 {
 		return msg
 	}
-	how := fmt.Sprintf("over %s..%s", short(from), short(to))
+	return msg + fmt.Sprintf("\nPages regenerated %s because both branches changed them: %s\n", regeneratedHow(from, to), strings.Join(planPaths(rg.Plan), ", "))
+}
+
+func regeneratedHow(from, to string) string {
 	if from == "" {
-		how = "from their provenance at " + short(to)
+		return "from their provenance at " + short(to)
 	}
-	return msg + fmt.Sprintf("\nPages regenerated %s because both branches changed them: %s\n", how, strings.Join(planPaths(rg.Plan), ", "))
+	return fmt.Sprintf("over %s..%s", short(from), short(to))
 }
 
 // repairNote is the PR body note of a repair. It has no range marker, so it
@@ -265,33 +299,45 @@ func repairNote(defBranch, defHead, from, to string, conflicts []string, rg *Reg
 	} else {
 		fmt.Fprintf(&b, "\nPages changed on both branches, regenerated over `%s..%s` from the %s version of each:\n\n", short(from), short(to), defBranch)
 	}
-	results := map[string]write.PageResult{}
-	for _, pg := range rg.Report.Pages {
-		results[pg.Path] = pg
-	}
-	left := map[string]string{}
-	for _, l := range rg.Left {
-		left[l.Path] = leftText(l.Reason, to)
-	}
+	lines := pageLines(rg, defBranch, to, nil)
 	for _, p := range conflicts {
-		if why, ok := left[p]; ok {
-			fmt.Fprintf(&b, "- kept: `%s` (%s; the %s version was kept)\n", p, why, defBranch)
-			continue
+		b.WriteString(lines[p])
+	}
+	return b.String()
+}
+
+// pageLines are the note lines of the pages of rg, by path: what happened to
+// each and which version it has when it was not regenerated, the default
+// branch's or, for the pages in kept, the one of the old PR head.
+func pageLines(rg *Regenerated, defBranch, to string, kept []string) map[string]string {
+	version := func(p string) string {
+		if slices.Contains(kept, p) {
+			return "the PR's version was kept"
 		}
-		pg := results[p]
-		fmt.Fprintf(&b, "- %s: `%s`", pg.Result, p)
+		return fmt.Sprintf("the %s version was kept", defBranch)
+	}
+	lines := map[string]string{}
+	for _, l := range rg.Left {
+		why := leftText(l.Reason, to)
+		if l.Reason == LeftOverLimit && slices.Contains(kept, l.Path) {
+			why = "over the page limit"
+		}
+		lines[l.Path] = fmt.Sprintf("- kept: `%s` (%s; %s)\n", l.Path, why, version(l.Path))
+	}
+	for _, pg := range rg.Report.Pages {
+		detail := ""
 		switch {
 		case pg.Result == write.ResultChanged || pg.Result == write.ResultCreated:
 		case pg.Result == write.ResultRestamped:
-			b.WriteString(" (content unchanged, provenance refreshed)")
+			detail = " (content unchanged, provenance refreshed)"
 		case pg.Reason != "":
-			fmt.Fprintf(&b, " (%s; the %s version was kept)", pg.Reason, defBranch)
+			detail = fmt.Sprintf(" (%s; %s)", pg.Reason, version(pg.Path))
 		default:
-			fmt.Fprintf(&b, " (the %s version was kept)", defBranch)
+			detail = fmt.Sprintf(" (%s)", version(pg.Path))
 		}
-		b.WriteString("\n")
+		lines[pg.Path] = fmt.Sprintf("- %s: `%s`%s\n", pg.Result, pg.Path, detail)
 	}
-	return b.String()
+	return lines
 }
 
 // leftText says why a page was left out of a repair that ended at to.

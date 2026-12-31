@@ -22,6 +22,7 @@ const (
 const (
 	RepairUpdateBranch = "update_branch"
 	RepairRegenerate   = "regenerate"
+	RepairRebuild      = "rebuild"
 )
 
 // ErrUpdateRefused is the error of an update-branch call GitHub answered
