@@ -89,6 +89,7 @@ The file is validated when it is loaded, and every problem is reported in one er
 These rules hold for `default` too. Loading also fails when:
 
 - `default` has no routes, or one of its routes has no `type`
+- the bundle of `default` contains a `{` or `}`
 - a page in `default` does not contain `{repo}`
 - a page in `default` contains a `{` or `}` that is not part of `{repo}` or `{owner}`
 

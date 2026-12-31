@@ -133,6 +133,8 @@ func TestParseDefaultFails(t *testing.T) {
 	}{
 		{"repo key", replace("  bundle: repos", "  repo: acme/web\n  bundle: repos"), []string{"repo"}},
 		{"bad bundle", replace("bundle: repos", "bundle: ../repos"), []string{`default: bundle "../repos" is not a relative directory`}},
+		{"placeholder in bundle", strings.NewReplacer("bundle: repos", `bundle: "{repo}"`, page, `"{repo}/readme.md"`).Replace(withDefault),
+			[]string{`default: bundle "{repo}" contains a brace`}},
 		{"invalid exclude", replace("docs/audits/**", "{a"), []string{`default: invalid exclude glob "{a"`}},
 		{"invalid glob", replace("README.md", "[a"), []string{`default routes[0]: invalid glob "[a"`}},
 		{"no paths", replace(`["README.md", "docs/**"]`, "[]"), []string{"default routes[0]: no paths"}},

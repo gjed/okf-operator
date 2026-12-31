@@ -115,7 +115,7 @@ The routing map MAY hold one `default` entry with the keys of a source entry exc
 
 ### Requirement: Default entry validation
 
-The default SHALL follow the rules for the bundle, globs, paths, target pages and types of a source entry. It SHALL have at least one route, every route SHALL have a `type`, and every page SHALL contain `{repo}`. Any `{` or `}` in a page that is not part of `{repo}` or `{owner}` SHALL be an error that names both placeholders. A violation SHALL fail loading, reported together with all others.
+The default SHALL follow the rules for the bundle, globs, paths, target pages and types of a source entry. It SHALL have at least one route, every route SHALL have a `type`, and every page SHALL contain `{repo}`. Any `{` or `}` in a page that is not part of `{repo}` or `{owner}` SHALL be an error that names both placeholders. A `{` or `}` in the bundle SHALL be an error. A violation SHALL fail loading, reported together with all others.
 
 #### Scenario: Page without the repo
 
@@ -126,6 +126,11 @@ The default SHALL follow the rules for the bundle, globs, paths, target pages an
 
 - **WHEN** a default page is `repos/{repo}-{name}.md`
 - **THEN** loading fails and the error names `{repo}` and `{owner}`
+
+#### Scenario: Placeholder in the bundle
+
+- **WHEN** the default has bundle `{repo}` and page `{repo}/readme.md`
+- **THEN** loading fails and the error names the bundle
 
 #### Scenario: Route without type
 
