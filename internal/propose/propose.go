@@ -119,7 +119,10 @@ type Deps struct {
 	KnowledgeRepo string // owner/name
 	KnowledgeDir  string
 	Base          string // commit KnowledgeDir is checked out at
-	Logger        *slog.Logger
+	// RebuildBox puts the rebuild box in the PR body. Only the controller
+	// reads the box, so only the controller sets it.
+	RebuildBox bool
+	Logger     *slog.Logger
 }
 
 // BranchPrefix starts every bot branch name: okf/<owner>/<name>.
@@ -319,12 +322,16 @@ func Run(ctx context.Context, p *plan.Plan, rep *write.Report, d Deps) (*Result,
 	}
 	res.Commit = commit
 	if pull == nil {
-		if pull, err = d.Knowledge.OpenPR(ctx, title(p), branch, defBranch, newBody(p, sec)); err != nil {
+		if pull, err = d.Knowledge.OpenPR(ctx, title(p), branch, defBranch, newBody(p, sec, d.RebuildBox)); err != nil {
 			return nil, err
 		}
 		res.Action = ActionOpened
 	} else {
-		edited, err := d.Knowledge.EditPR(ctx, pull.Number, appendSection(pull.Body, sec))
+		body := pull.Body
+		if d.RebuildBox {
+			body = withBox(body)
+		}
+		edited, err := d.Knowledge.EditPR(ctx, pull.Number, appendSection(body, sec))
 		if err != nil {
 			return nil, err
 		}

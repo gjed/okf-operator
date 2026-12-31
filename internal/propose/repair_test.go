@@ -34,7 +34,7 @@ func marker(from, to string) string {
 
 // twoRanges is the body of a bot PR that two runs updated.
 func twoRanges() string {
-	return "Knowledge updates.\n\n" + marker(testFrom, testMid) + marker(testMid, testTo)
+	return "Knowledge updates.\n\n" + rebuildBox + "\n\n" + marker(testFrom, testMid) + marker(testMid, testTo)
 }
 
 type regenCall struct {
@@ -213,10 +213,10 @@ func reconcileRange() string {
 // its last range.
 func TestRepairFromProvenance(t *testing.T) {
 	for name, body := range map[string]string{
-		"omitted ranges":           omittedTag + " 2 earlier ranges omitted, see the commit history.\n\n" + marker(testMid, testTo),
+		"omitted ranges":           rebuildBox + "\n\n" + omittedTag + " 2 earlier ranges omitted, see the commit history.\n\n" + marker(testMid, testTo),
 		"reconcile section":        twoRanges() + reconcileRange(),
-		"ranges that do not chain": "x\n\n" + marker(testFrom, testMid) + marker(testTo, testTo),
-		"range without a start":    "x\n\n" + marker("", testTo),
+		"ranges that do not chain": "x\n\n" + rebuildBox + "\n\n" + marker(testFrom, testMid) + marker(testTo, testTo),
+		"range without a start":    "x\n\n" + rebuildBox + "\n\n" + marker("", testTo),
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newConflictFixture(t)

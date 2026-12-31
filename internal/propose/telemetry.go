@@ -11,12 +11,12 @@ import (
 
 const meterName = "github.com/gjed/okf-operator/internal/propose"
 
-// repaired adds a repair of an open bot PR, update-branch or conflict
-// regeneration, to the okf.propose.prs.repaired counter. It is not part of
+// repaired adds a repair of an open bot PR, update-branch, conflict
+// regeneration or rebuild on request, to the okf.propose.prs.repaired counter. It is not part of
 // the per-run counters record adds: those count 0 or 1 per run.
 func repaired(ctx context.Context, source, kind string) {
 	c, err := otel.Meter(meterName).Int64Counter("okf.propose.prs.repaired",
-		metric.WithDescription("Bot PRs repaired by update-branch or by regenerating conflicting pages"), metric.WithUnit("{pr}"))
+		metric.WithDescription("Bot PRs repaired by update-branch, by regenerating conflicting pages or by a rebuild on request"), metric.WithUnit("{pr}"))
 	if err != nil {
 		otel.Handle(err)
 		return
