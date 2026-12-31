@@ -165,6 +165,9 @@ func (d *Default) validate() []error {
 	if len(d.Routes) == 0 {
 		errs = append(errs, errors.New("default: no routes"))
 	}
+	if strings.ContainsAny(d.Bundle, "{}") {
+		errs = append(errs, fmt.Errorf("default: bundle %q contains a brace: placeholders work only in a page", d.Bundle))
+	}
 	known := strings.NewReplacer(repoPlaceholder, "", ownerPlaceholder, "")
 	for i, r := range d.Routes {
 		where := fmt.Sprintf("default routes[%d]", i)
