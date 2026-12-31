@@ -23,6 +23,7 @@
 ## Risks / Trade-offs
 
 - [Two repos of the same name and different owners write to one page] → documented; `{owner}` in the page separates them.
+- [Two repos whose names overlap write to one page when a placeholder shares its path segment with other text] → documented; a placeholder that fills the whole segment avoids it.
 - [Adding a default starts pages for `Source`s that had no entry] → documented; it is the purpose of the key.
 - [A page that is reserved for every repo, such as `repos/{repo}/index.md`, loads and covers nothing] → documented; the log says `source not onboarded`.
 
