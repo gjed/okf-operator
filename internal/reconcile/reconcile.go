@@ -62,6 +62,9 @@ type Deps struct {
 	// source_sha is ahead of to is skipped instead of failing the plan, and
 	// the plan is not counted in telemetry.
 	Only []string
+	// Rewrite plans the pages of Only that are current at to as well, as
+	// updates with whole files as evidence. It does nothing without Only.
+	Rewrite bool
 	// Skipped, when set, is told each route target in Only that is not
 	// planned, with one of the Skip reasons.
 	Skipped func(page, reason string)
@@ -206,6 +209,12 @@ func Build(ctx context.Context, source, to string, d Deps) (*plan.Plan, error) {
 		}
 		if err != nil {
 			return nil, err
+		}
+		if entry == nil && d.Only != nil && d.Rewrite {
+			entry = &planned{
+				page: plan.Page{Path: path, State: plan.StateUpdate, Type: m.Type, SourcePaths: m.SourcePaths},
+				rp:   plan.ReconcilePage{Path: path, Reason: plan.ReasonBackfill, Evidence: plan.EvidenceFiles, RoutedPaths: slices.Clone(m.SourcePaths)},
+			}
 		}
 		if entry == nil {
 			skip(path, SkipCurrent)

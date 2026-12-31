@@ -93,6 +93,35 @@ func TestOnlyReportsSkippedPages(t *testing.T) {
 	}
 }
 
+// Rewrite plans a current page from its whole files. It leaves out the same
+// other pages as before, and does nothing without Only.
+func TestOnlyRewritesCurrentPages(t *testing.T) {
+	f := onlyFixture(t)
+	skipped := map[string]string{}
+	rewrite := func(d *Deps) { d.Rewrite = true }
+	p, err := f.build(t.Context(), only(skipped, "product/ahead.md", "product/current.md", "product/gone.md"), rewrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pagePaths(p); !slices.Equal(got, []string{"product/current.md"}) || p.Pages[0].State != plan.StateUpdate || !slices.Equal(p.Pages[0].SourcePaths, []string{"src/a.go"}) {
+		t.Fatalf("pages = %+v", p.Pages)
+	}
+	if rp := p.Reconcile.Pages[0]; rp.Evidence != plan.EvidenceFiles || rp.Base != "" || !slices.Equal(rp.RoutedPaths, []string{"src/a.go"}) {
+		t.Errorf("reconcile page = %+v", rp)
+	}
+	if want := map[string]string{"product/ahead.md": SkipAhead, "product/gone.md": SkipUnrouted}; !maps.Equal(skipped, want) {
+		t.Errorf("skipped = %v", skipped)
+	}
+
+	f.page("product/ahead.md", generated(testSource, f.head, "src/a.go"))
+	if p, err = f.build(t.Context(), rewrite); err != nil {
+		t.Fatal(err)
+	}
+	if got := pagePaths(p); !slices.Equal(got, []string{"product/a.md"}) {
+		t.Errorf("without Only: pages = %v", got)
+	}
+}
+
 func TestWithoutOnlyAnAheadPageStillFails(t *testing.T) {
 	if _, err := onlyFixture(t).build(t.Context()); !errors.Is(err, ErrRollback) {
 		t.Fatalf("err = %v, want ErrRollback", err)
