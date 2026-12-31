@@ -106,7 +106,7 @@ The rebuild takes the place of the repair, whatever the `mergeable_state`:
 1. It unticks the box before the first model call, so one tick is one rebuild. If that edit fails, the run fails without a model call and the box stays ticked for the next run.
 1. It writes the pages in a checkout of the default branch head: all pages of the PR's source range with the current routing map, so a route added or removed since takes effect. When the range [cannot be used](#repairing-a-bot-pr), it reconciles the routed pages the PR changed at the end commit of the last range, also those that are up to date there.
 1. It pushes one commit with the default branch head and the PR head as parents, without force. A push that lands meanwhile fails the rebuild.
-1. It adds a "Rebuild" note to the description that lists what happened to each page, and every other path that was dropped from the PR.
+1. It adds a "Rebuild" note to the description that lists what happened to each page, and every other path that was dropped from the PR. In a nearly full description the lists are cut, or the note is left out.
 
 **A rebuild replaces manual edits.** The branch holds the default branch's files plus the rebuilt pages. Every other change on the bot branch goes away.
 

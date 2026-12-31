@@ -497,7 +497,12 @@ A rebuild SHALL create a commit whose parents are the default branch head D and 
 
 ### Requirement: Rebuild note
 
-After the commit a rebuild SHALL read the body again and append a note, without a range marker, that names each page with what happened to it and each dropped path. It SHALL keep the range markers of the body. A list too long for the body SHALL be cut and the rest counted.
+After the commit a rebuild SHALL read the body again and append a note, without a range marker, that names each page with what happened to it and each dropped path. It SHALL keep every section and range marker of the body. A list too long for the room left in the body SHALL be cut and the rest counted. When even the shortest note does not fit, the body SHALL stay as it is and the controller SHALL log that.
+
+#### Scenario: Body nearly full
+
+- **WHEN** the body has less room left than the lists of the note need
+- **THEN** the lists are cut to that room and the range of the PR stays the same
 
 #### Scenario: Tick during the rebuild
 
@@ -539,7 +544,7 @@ At most `maxPages` `update` and `create` pages, the first in path order, SHALL b
 
 ### Requirement: Failed rebuild
 
-When a rebuild fails after the box was emptied and before its commit is on the branch, the controller SHALL append a note with the reason to the current body and fail the run as a failed repair does. The reason SHALL be redacted, shortened and rendered so that it forms no marker, checkbox, mention or link. When the note cannot be written, that SHALL be logged and the first error returned.
+When a rebuild fails after the box was emptied and before its commit is on the branch, the controller SHALL append a note with the reason to the current body and fail the run as a failed repair does. The reason SHALL be redacted, shortened and rendered so that it forms no marker, checkbox, mention or link. The note SHALL NOT remove a section of the body. When it cannot be written or does not fit, that SHALL be logged and the first error returned.
 
 #### Scenario: Model endpoint down
 
