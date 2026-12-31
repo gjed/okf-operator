@@ -462,13 +462,74 @@ func TestRebuildKeepsEditsMadeMeanwhile(t *testing.T) {
 	}
 }
 
+// A note never costs the body a range marker: its lists shrink to the room
+// that is left, and without room for the shortest note the body stays.
+func TestRebuildNoteKeepsTheRangeMarkers(t *testing.T) {
+	one := "x\n\n" + rebuildBox + "\n\n" + marker(testFrom, testTo)
+	for name, tc := range map[string]struct {
+		body string
+		room int
+		fail bool
+		note string // "" when the note does not fit
+	}{
+		"lists are cut":                 {twoRanges(), 1000, false, "### Rebuild\n"},
+		"lists are cut, one section":    {one, 1000, false, "### Rebuild\n"},
+		"no room":                       {twoRanges(), 50, false, ""},
+		"no room, one section":          {one, 50, false, ""},
+		"failure":                       {twoRanges(), 200, true, "### Rebuild failed\n"},
+		"failure, no room":              {twoRanges(), 50, true, ""},
+		"failure, no room, one section": {one, 50, true, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newRebuildFixture(t, true)
+			for i := range 60 {
+				c.fake.SetFile(testKB, botBranch, "notes/"+strings.Repeat("n", 20)+strconv.Itoa(i)+".md", "pushed\n")
+			}
+			c.pull.HeadSHA = c.fake.Ref(testKB, botBranch)
+			// Two characters each, so that bytes and characters differ.
+			body := tc.body + strings.Repeat("é", MaxBody-tc.room-len(tc.body))
+			c.setBody(tick(body))
+			regen := c.rewrite(t, bothRewritten)
+			if tc.fail {
+				regen = func(context.Context, []string, string, string) (*Regenerated, error) {
+					return nil, errors.New("the model is down")
+				}
+			}
+			if _, err := c.rebuild(t, regen); (err != nil) != tc.fail {
+				t.Fatal(err)
+			}
+
+			got := c.body()
+			if n := len([]rune(got)); n > MaxBody {
+				t.Errorf("body has %d characters", n)
+			}
+			if from, to, err := PRRange(got); err != nil || from != testFrom || to != testTo {
+				t.Errorf("range after the note = %s..%s, %v", from, to, err)
+			}
+			note, ok := strings.CutPrefix(got, body)
+			if !ok || (note == "") != (tc.note == "") || !strings.Contains(note, tc.note) {
+				t.Fatalf("note = %q", note)
+			}
+			if tc.note != "" && !tc.fail && (!strings.Contains(note, "- changed: `docs/b.md`\n") || !strings.Contains(note, " more\n")) {
+				t.Errorf("note = %q", note)
+			}
+		})
+	}
+}
+
 func TestRebuildNoteIsBounded(t *testing.T) {
 	changed := make([]string, 3000)
 	for i := range changed {
 		changed[i] = "`<!-- okf:range\n" + strconv.Itoa(i) + strings.Repeat("p", 50)
 	}
-	note := rebuildNote("main", testMid, testFrom, testTo, changed, nil, &Regenerated{Plan: &plan.Plan{}, Report: &write.Report{}})
-	if len(note) > maxNoteListBytes+1000 || strings.Contains(note, "<!--") || !strings.Contains(note, " more\n") {
-		t.Fatalf("note of %d bytes: %.300q", len(note), note)
+	rep := &write.Report{}
+	for i := range 100 {
+		rep.Pages = append(rep.Pages, write.PageResult{Path: "docs/" + strconv.Itoa(i) + ".md", Result: write.ResultChanged})
+	}
+	for _, room := range []int{MaxBody, 4000, 1000, 400} {
+		note := rebuildNote("main", testMid, testFrom, testTo, changed, nil, &Regenerated{Plan: &plan.Plan{}, Report: rep}, room)
+		if len(note) > min(room, maxNoteListBytes+4000) || strings.Contains(note, "<!--") || !strings.Contains(note, " more\n") {
+			t.Errorf("room %d: note of %d bytes: %.300q", room, len(note), note)
+		}
 	}
 }

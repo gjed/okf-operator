@@ -157,13 +157,11 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 	}
 
 	msg := repairMessage(in.DefBranch, Branch(in.Source), from, to, rg)
-	note := func() string { return repairNote(in.DefBranch, in.DefHead, from, to, conflicts, rg) }
 	if in.rebuild {
 		if take = keptEntries(rg, take); len(take) > 0 {
 			out.Kept, out.Plan = slices.Sorted(maps.Keys(take)), nil
 		}
 		msg = rebuildMessage(in.DefBranch, Branch(in.Source), from, to, rg)
-		note = func() string { return rebuildNote(in.DefBranch, in.DefHead, from, to, pages, out.Kept, rg) }
 	}
 	if out.Head, err = in.Knowledge.CommitMerge(ctx, []string{in.DefHead, pull.HeadSHA}, take, files, msg); err != nil {
 		return nil, err
@@ -176,9 +174,11 @@ func Repair(ctx context.Context, in RepairInput) (*Repaired, error) {
 	in.Logger.InfoContext(ctx, "bot PR repaired: default branch merged in", "pr", pull.Number, "repair", kind,
 		"commit", out.Head, "conflicts", len(conflicts), "regenerated", len(files))
 	if in.rebuild {
-		return out, addNote(ctx, in.Knowledge, pull.Number, note())
+		return out, addNote(ctx, in, func(room int) string {
+			return rebuildNote(in.DefBranch, in.DefHead, from, to, pages, out.Kept, rg, room)
+		})
 	}
-	if _, err := in.Knowledge.EditPR(ctx, pull.Number, appendSection(withBox(pull.Body), note())); err != nil {
+	if _, err := in.Knowledge.EditPR(ctx, pull.Number, appendSection(withBox(pull.Body), repairNote(in.DefBranch, in.DefHead, from, to, conflicts, rg))); err != nil {
 		return out, err
 	}
 	return out, nil

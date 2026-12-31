@@ -7,13 +7,14 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gjed/okf-operator/internal/write"
 )
 
 const (
 	// maxNoteListBytes bounds each of the two lists of a rebuild note, so they
-	// leave room for the rest of the body.
+	// leave room for later sections and notes.
 	maxNoteListBytes = MaxBody / 4
 	// maxFailureReason is the most characters of an error a PR body shows.
 	maxFailureReason = 500
@@ -48,20 +49,30 @@ func Rebuild(ctx context.Context, in RepairInput, redact func(string) string) (*
 	noteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failureNoteTimeout)
 	defer cancel()
 	note := fmt.Sprintf("### Rebuild failed\n\nReason: %s\n\nCheck the box again to retry.\n", inert(redact(err.Error()), maxFailureReason))
-	if nerr := addNote(noteCtx, in.Knowledge, number, note); nerr != nil {
+	if nerr := addNote(noteCtx, in, func(int) string { return note }); nerr != nil {
 		in.Logger.WarnContext(ctx, "write the failure of a rebuild in the PR body", "pr", number, "err", nerr)
 	}
 	return nil, err
 }
 
-// addNote appends note to the body PR number has now: the rebuild took
-// minutes, in which someone may have changed the text or ticked the box again.
-func addNote(ctx context.Context, k Repairer, number int, note string) error {
-	pull, err := k.ReadPull(ctx, number)
+// addNote appends a note to the body the PR has now: the rebuild took minutes,
+// in which someone may have changed the text or ticked the box again. note gets
+// the characters that are left. Unlike appendSection it drops no section, which
+// would lose the PR's range: a note that does not fit is left out.
+func addNote(ctx context.Context, in RepairInput, note func(room int) string) error {
+	number := in.Pull.Number
+	pull, err := in.Knowledge.ReadPull(ctx, number)
 	if err != nil {
 		return err
 	}
-	_, err = k.EditPR(ctx, number, appendSection(withBox(pull.Body), note))
+	body := strings.TrimRight(withBox(pull.Body), "\n") + "\n\n"
+	room := MaxBody - utf8.RuneCountInString(body)
+	text := note(room)
+	if utf8.RuneCountInString(text) > room {
+		in.Logger.WarnContext(ctx, "no room for the note of a rebuild in the PR body", "pr", number)
+		return nil
+	}
+	_, err = in.Knowledge.EditPR(ctx, number, body+text)
 	return err
 }
 
@@ -90,7 +101,8 @@ func rebuildMessage(defBranch, branch, from, to string, rg *Regenerated) string 
 // rebuildNote is the PR body note of a rebuild. Like repairNote it has no
 // range marker. changed are the paths the PR changed before the rebuild: those
 // that are not among its pages were dropped, and people may have named them.
-func rebuildNote(defBranch, defHead, from, to string, changed, kept []string, rg *Regenerated) string {
+// The lists are cut to keep the note within room bytes, if that is possible.
+func rebuildNote(defBranch, defHead, from, to string, changed, kept []string, rg *Regenerated, room int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "### Rebuild\n\nRebuilt on `%s` at `%s`, as asked with the checkbox. ", defBranch, short(defHead))
 	if from == "" {
@@ -103,30 +115,37 @@ func rebuildNote(defBranch, defHead, from, to string, changed, kept []string, rg
 	for _, p := range slices.Sorted(maps.Keys(pages)) {
 		lines = append(lines, pages[p])
 	}
-	noteList(&b, "Pages:", lines)
 	var dropped []string
 	for _, p := range changed {
 		if _, ok := pages[p]; !ok {
 			dropped = append(dropped, "- "+inert(p, maxFailureReason)+"\n")
 		}
 	}
-	noteList(&b, "Changes dropped from the PR, because these paths are not among its pages now:", dropped)
+	const droppedTitle = "Changes dropped from the PR, because these paths are not among its pages now:"
+	// The pages leave room for the shortest form of the second list.
+	b.WriteString(noteList("Pages:", lines, room-b.Len()-len(noteList(droppedTitle, dropped, 0))))
+	b.WriteString(noteList(droppedTitle, dropped, room-b.Len()))
 	return b.String()
 }
 
-// noteList writes lines under title, up to maxNoteListBytes, and counts the
-// rest.
-func noteList(b *strings.Builder, title string, lines []string) {
+// noteList returns lines under title, cut to room and maxNoteListBytes with the
+// rest counted. The shortest list, without any line, ignores room.
+func noteList(title string, lines []string, room int) string {
 	if len(lines) == 0 {
-		return
+		return ""
 	}
-	fmt.Fprintf(b, "\n%s\n\n", title)
-	size := 0
+	room = min(room, maxNoteListBytes)
+	head := fmt.Sprintf("\n%s\n\n", title)
+	if full := head + strings.Join(lines, ""); len(full) <= room {
+		return full
+	}
+	more := func(n int) string { return fmt.Sprintf("- and %d more\n", n) }
+	list := head
 	for i, line := range lines {
-		if size += len(line); size > maxNoteListBytes {
-			fmt.Fprintf(b, "- and %d more\n", len(lines)-i)
-			return
+		if len(list)+len(line)+len(more(len(lines)-i-1)) > room {
+			return list + more(len(lines)-i)
 		}
-		b.WriteString(line)
+		list += line
 	}
+	return list
 }
