@@ -66,8 +66,11 @@ func (g GitHubKnowledge) OpenPull(ctx context.Context, head, base string) (*Pull
 	return pull(prs[0]), nil
 }
 
+// pull converts pr. GitHub stores a body with the line endings it was sent
+// with, so CRLF becomes LF here, for every reader of the body.
 func pull(pr *gogithub.PullRequest) *Pull {
-	return &Pull{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Body: pr.GetBody(), HeadSHA: pr.GetHead().GetSHA(), Open: pr.GetState() == "open"}
+	body := strings.ReplaceAll(pr.GetBody(), "\r\n", "\n")
+	return &Pull{Number: pr.GetNumber(), URL: pr.GetHTMLURL(), Body: body, HeadSHA: pr.GetHead().GetSHA(), Open: pr.GetState() == "open"}
 }
 
 // Tree implements Knowledge.
