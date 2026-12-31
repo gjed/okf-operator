@@ -59,6 +59,11 @@ Two placeholders work in `page`, and only there:
 
 Every page needs `{repo}`. If your source repos have several owners, use both, as in `repos/{owner}/{repo}.md`. Otherwise two repos of the same name write to the same page.
 
+Let a placeholder fill a whole path segment, apart from `.md`, as in `repos/{repo}.md` or `repos/{repo}/api.md`. Next to other text, two repos can still get the same page and overwrite each other's content in turn:
+
+- With `repos/{repo}.md` and `repos/{repo}-api.md`, both `acme/web` and `acme/web-api` write to `repos/web-api.md`.
+- With `repos/{owner}-{repo}.md`, both `a-b/c` and `a/b-c` write to `repos/a-b-c.md`.
+
 Before you add a default:
 
 - It also starts to fill pages for the `Source`s you wrote by hand that have no entry yet.
