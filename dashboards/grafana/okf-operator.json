@@ -1260,7 +1260,7 @@
       "id": 26,
       "type": "timeseries",
       "title": "Bot PR repairs by kind",
-      "description": "Open bot PRs the controller repaired (okf.propose.prs.repaired), by kind, per hour: update_branch merges a behind PR's base branch in with no model call, regenerate rebuilds the pages a conflicting PR shares with the default branch. The counter has no bundle attribute, so the Bundle variable does not filter this panel.",
+      "description": "Open bot PRs the controller repaired (okf.propose.prs.repaired), by kind, per hour: update_branch merges a behind PR's base branch in with no model call, regenerate rebuilds the pages a conflicting PR shares with the default branch, rebuild writes all pages of a PR whose rebuild box was ticked. The counter has no bundle attribute, so the Bundle variable does not filter this panel.",
       "datasource": {
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"

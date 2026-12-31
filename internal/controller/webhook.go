@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/gjed/okf-operator/api/v1alpha1"
+	"github.com/gjed/okf-operator/internal/propose"
 )
 
 // MaxWebhookBody is the largest webhook body the receiver reads.
@@ -56,9 +57,17 @@ type payload struct {
 	PullRequest *struct {
 		Merged   bool       `json:"merged"`
 		MergedAt *time.Time `json:"merged_at"`
+		State    string     `json:"state"`
+		Body     string     `json:"body"`
 		Base     struct {
 			Ref string `json:"ref"`
 		} `json:"base"`
+		Head struct {
+			Ref  string `json:"ref"`
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"head"`
 	} `json:"pull_request"`
 	Sender struct {
 		Login string `json:"login"`
@@ -76,6 +85,21 @@ func (e *payload) enqueues(name string) bool {
 		return e.Action == "closed" && e.PullRequest != nil && e.PullRequest.Merged && e.PullRequest.Base.Ref == def
 	}
 	return false
+}
+
+// rebuildOf returns the source whose open bot PR e of type name leaves with a
+// ticked rebuild box, when e comes from a knowledge repo, else "".
+func (e *payload) rebuildOf(name string) string {
+	pr, def := e.PullRequest, e.Repository.DefaultBranch
+	if name != "pull_request" || e.Action != "edited" || pr == nil || pr.State != "open" || def == "" || pr.Base.Ref != def ||
+		!strings.EqualFold(pr.Head.Repo.FullName, e.Repository.FullName) || !propose.RebuildRequested(pr.Body) {
+		return ""
+	}
+	source, ok := strings.CutPrefix(pr.Head.Ref, propose.BranchPrefix)
+	if !ok {
+		return ""
+	}
+	return source
 }
 
 func (w *Webhook) drop(ctx context.Context, rw http.ResponseWriter, status int, reason string) {
@@ -128,11 +152,15 @@ func (w *Webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	repo := e.Repository.FullName
 	// The filters apply per knowledge base: one knowledge base's knowledge
 	// repo may be a source of another that shares the webhook secret.
-	var keep []v1alpha1.KnowledgeBase
+	// rebuild are the knowledge bases a person asked to rebuild a bot PR of.
+	var keep, rebuild []v1alpha1.KnowledgeBase
+	rebuildSource := e.rebuildOf(name)
 	reason := ""
 	for _, kb := range kbs {
 		key := kb.Namespace + "/" + kb.Name
 		switch {
+		case strings.EqualFold(repo, kb.Spec.Repository) && rebuildSource != "" && !w.Tracker.IsBot(key, e.Sender.Login):
+			rebuild = append(rebuild, kb)
 		case strings.EqualFold(repo, kb.Spec.Repository):
 			reason = cmp.Or(reason, DropKnowledgeRepo)
 		case e.Sender.Login != "" && w.Tracker.IsBot(key, e.Sender.Login):
@@ -141,14 +169,18 @@ func (w *Webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			keep = append(keep, kb)
 		}
 	}
-	if len(keep) == 0 {
+	switch {
+	case len(rebuild) > 0:
+		// An edited PR queues nothing for the knowledge bases in keep.
+		kbs, repo = rebuild, rebuildSource
+	case len(keep) == 0:
 		w.drop(ctx, rw, http.StatusAccepted, reason)
 		return
-	}
-	kbs = keep
-	if !e.enqueues(name) {
+	case !e.enqueues(name):
 		w.drop(ctx, rw, http.StatusAccepted, DropIgnored)
 		return
+	default:
+		kbs = keep
 	}
 
 	var sources v1alpha1.SourceList
@@ -164,7 +196,7 @@ func (w *Webhook) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		nn := types.NamespacedName{Namespace: s.Namespace, Name: s.Name}
-		if e.PullRequest != nil && e.PullRequest.MergedAt != nil {
+		if len(rebuild) == 0 && e.PullRequest != nil && e.PullRequest.MergedAt != nil {
 			w.Tracker.Merged(nn.String(), *e.PullRequest.MergedAt)
 		}
 		w.Enqueue(nn)

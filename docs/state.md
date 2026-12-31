@@ -87,9 +87,34 @@ The repair refuses, and the run fails at the `repair` stage with the PR number a
 
 Every run with an open bot PR also dismisses every approval the review App posted on a commit other than the PR's current head (`PUT /repos/{owner}/{repo}/pulls/{n}/reviews/{id}/dismissals`), with the message "okf-operator: the bot branch moved off `<sha>`." It does so as soon as the head is settled, after update-branch or the regeneration commit and before the checkout of the new head, so a repair that fails afterwards, or a failed dismissal, is cleared by the next run. Approvals by anyone else and the review App's approval of the current head are left alone. This does not depend on the knowledge repo's "Dismiss stale pull request approvals" setting, which stays recommended for everything else.
 
-After a repair the run goes on as usual: it checks out the repaired head, plans from the cursor and, if the source has moved on, `propose` adds the new range on top.
+After a repair or a [rebuild](#rebuilding-a-bot-pr-on-request) the run goes on as usual: it checks out the repaired head, plans from the cursor and, if the source has moved on, `propose` adds the new range on top.
 
 If `propose` pushes nothing, the run gates the repaired head, reviews it, gates it again with the review and approves it, as after a push, so a repair does not turn an auto-mergeable PR into a human-only one. The review covers the PR's whole range, not only the regenerated pages, using the plan the controller remembers for the head: after a regeneration the plan of the full range, after update-branch the plan of the old head. A repaired head that fails the first gate has the review App's approvals of it dismissed and is not reviewed. There is at most one review per repair, within the usual page and token limits. A reconcile PR, a PR regenerated from provenance, and a head whose plan the controller no longer holds after a restart, are not reviewed or approved: they wait for a human or for the next push.
+
+### Rebuilding a bot PR on request
+
+The description of every bot PR the controller writes has a checkbox. A PR opened by an older release gets it with its next update.
+
+```markdown
+- [ ] <!-- okf:rebase -->If you want to rebase/regenerate this PR, check this box
+```
+
+Tick it to have every page of the PR written again on top of the default branch head, for example after a change to the profile, a template or the routing in `.kb/`, when a page came out wrong, or to drop commits somebody pushed to the bot branch. Anyone who may edit the PR description can tick it. Each tick costs up to `maxPages` pages plus one review.
+
+The rebuild takes the place of the repair, whatever the `mergeable_state`:
+
+1. It unticks the box before the first model call, so one tick is one rebuild. If that edit fails, the run fails without a model call and the box stays ticked for the next run.
+1. It writes the pages in a checkout of the default branch head: all pages of the PR's source range with the current routing map, so a route added or removed since takes effect. When the range [cannot be used](#repairing-a-bot-pr), it reconciles the routed pages the PR changed at the end commit of the last range, also those that are up to date there.
+1. It pushes one commit with the default branch head and the PR head as parents, without force. A push that lands meanwhile fails the rebuild.
+1. It adds a "Rebuild" note to the description that lists what happened to each page, and every other path that was dropped from the PR.
+
+**A rebuild replaces manual edits.** The branch holds the default branch's files plus the rebuilt pages. Every other change on the bot branch goes away.
+
+A page over `maxPages`, or one that `write` drops, keeps the version it has in the PR. If the default branch changed that page too, it keeps the default branch's version and is listed in `droppedPages`. A PR with a page that kept its old version always goes to a human, because someone may have edited that page. So do a reconcile PR and a PR rebuilt from provenance. Any other rebuilt PR is gated, reviewed and approved again like a repaired one.
+
+When the rebuild fails, a "Rebuild failed" note in the description has the reason, the branch stays as it was and the run fails at the `repair` stage. Tick the box again to retry. A PR body without a range marker cannot be rebuilt.
+
+A tick made while a rebuild runs is kept and gives one more rebuild. A tick made while the repair of a conflicting PR runs can be lost, because the repair writes the description it read at the start: tick the box again.
 
 ## Re-anchoring
 
