@@ -49,6 +49,26 @@ func TestLoadPolicyFails(t *testing.T) {
 	}
 }
 
+func TestLoadPolicyDefaultRoutes(t *testing.T) {
+	f := newFixture(t)
+	f.fake.SetFile(kbRepo, baseSHA, ".kb/routing.yaml", baseRouting+`default:
+  bundle: repos
+  routes:
+    - page: repos/{repo}.md
+      type: Repository
+      paths: ["README.md"]
+`)
+	f.plan.Source, f.plan.Bundle = "acme/other", "repos"
+	if _, err := loadPolicy(t.Context(), f.reader, kbRepo, baseSHA, f.plan); err != nil {
+		t.Fatal(err)
+	}
+	f.plan.Bundle = "product"
+	_, err := loadPolicy(t.Context(), f.reader, kbRepo, baseSHA, f.plan)
+	if want := `plan bundle "product" differs from bundle "repos"`; err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want %q", err, want)
+	}
+}
+
 // TestHeadCannotRewritePolicy is a PR whose head edits .kb/policy.yaml to
 // allow itself: the base policy is read and the change-shape rule fails.
 func TestHeadCannotRewritePolicy(t *testing.T) {

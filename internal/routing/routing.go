@@ -25,7 +25,16 @@ const DefaultPath = ".kb/routing.yaml"
 // Map is a routing map, version 1.
 type Map struct {
 	Version int      `yaml:"version"`
+	Default *Default `yaml:"default"`
 	Sources []Source `yaml:"sources"`
+}
+
+// Default is the entry of every source repo that has none in Sources. Its
+// pages hold the placeholders {repo} and {owner}.
+type Default struct {
+	Bundle  string   `yaml:"bundle"`
+	Exclude []string `yaml:"exclude"`
+	Routes  []Route  `yaml:"routes"`
 }
 
 // Source binds one source repo to one bundle and lists its routes.
@@ -88,6 +97,9 @@ func Parse(data []byte) (*Map, error) {
 // Validate checks every rule and returns all violations joined.
 func (m *Map) Validate() error {
 	var errs []error
+	if m.Default != nil {
+		errs = append(errs, m.Default.validate()...)
+	}
 	seen := map[string]bool{}
 	for i, s := range m.Sources {
 		where := fmt.Sprintf("sources[%d] (%s)", i, s.Repo)
@@ -99,40 +111,74 @@ func (m *Map) Validate() error {
 			errs = append(errs, fmt.Errorf("%s: duplicate source %s", where, s.Repo))
 		}
 		seen[key] = true
+		errs = append(errs, validateEntry(where, "source "+s.Repo, s.Bundle, s.Exclude, s.Routes)...)
+	}
+	return errors.Join(errs...)
+}
 
-		bundleOK := validBundle(s.Bundle)
-		if !bundleOK {
-			errs = append(errs, fmt.Errorf("%s: bundle %q is not a relative directory", where, s.Bundle))
+// validateEntry checks the rules a source entry and the default share. Errors
+// start with where; name is what they call the entry a target belongs to.
+func validateEntry(where, name, bundle string, exclude []string, routes []Route) []error {
+	var errs []error
+	bundleOK := validBundle(bundle)
+	if !bundleOK {
+		errs = append(errs, fmt.Errorf("%s: bundle %q is not a relative directory", where, bundle))
+	}
+	for _, g := range exclude {
+		if !doublestar.ValidatePattern(g) {
+			errs = append(errs, fmt.Errorf("%s: invalid exclude glob %q", where, g))
 		}
-		for _, g := range s.Exclude {
+	}
+	types := map[string]string{}
+	for j, r := range routes {
+		rwhere := fmt.Sprintf("%s routes[%d]", where, j)
+		if err := checkTarget(bundle, r.Page, bundleOK); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %s target %q: %w", rwhere, name, r.Page, err))
+		}
+		if r.Type != "" {
+			if prev, ok := types[r.Page]; ok && prev != r.Type {
+				errs = append(errs, fmt.Errorf("%s: page %q has conflicting types %q and %q", rwhere, r.Page, prev, r.Type))
+			} else if !ok {
+				types[r.Page] = r.Type
+			}
+		}
+		if len(r.Paths) == 0 {
+			errs = append(errs, fmt.Errorf("%s: no paths", rwhere))
+		}
+		for _, g := range r.Paths {
 			if !doublestar.ValidatePattern(g) {
-				errs = append(errs, fmt.Errorf("%s: invalid exclude glob %q", where, g))
-			}
-		}
-		types := map[string]string{}
-		for j, r := range s.Routes {
-			rwhere := fmt.Sprintf("%s routes[%d]", where, j)
-			if err := checkTarget(s.Bundle, r.Page, bundleOK); err != nil {
-				errs = append(errs, fmt.Errorf("%s: source %s target %q: %w", rwhere, s.Repo, r.Page, err))
-			}
-			if r.Type != "" {
-				if prev, ok := types[r.Page]; ok && prev != r.Type {
-					errs = append(errs, fmt.Errorf("%s: page %q has conflicting types %q and %q", rwhere, r.Page, prev, r.Type))
-				} else if !ok {
-					types[r.Page] = r.Type
-				}
-			}
-			if len(r.Paths) == 0 {
-				errs = append(errs, fmt.Errorf("%s: no paths", rwhere))
-			}
-			for _, g := range r.Paths {
-				if !doublestar.ValidatePattern(g) {
-					errs = append(errs, fmt.Errorf("%s: invalid glob %q", rwhere, g))
-				}
+				errs = append(errs, fmt.Errorf("%s: invalid glob %q", rwhere, g))
 			}
 		}
 	}
-	return errors.Join(errs...)
+	return errs
+}
+
+// Placeholders of a default page.
+const (
+	repoPlaceholder  = "{repo}"
+	ownerPlaceholder = "{owner}"
+)
+
+func (d *Default) validate() []error {
+	errs := validateEntry("default", "default", d.Bundle, d.Exclude, d.Routes)
+	if len(d.Routes) == 0 {
+		errs = append(errs, errors.New("default: no routes"))
+	}
+	known := strings.NewReplacer(repoPlaceholder, "", ownerPlaceholder, "")
+	for i, r := range d.Routes {
+		where := fmt.Sprintf("default routes[%d]", i)
+		if !strings.Contains(r.Page, repoPlaceholder) {
+			errs = append(errs, fmt.Errorf("%s: page %q does not contain %s: every repo would write to it", where, r.Page, repoPlaceholder))
+		}
+		if strings.ContainsAny(known.Replace(r.Page), "{}") {
+			errs = append(errs, fmt.Errorf("%s: page %q has an unknown placeholder: the known ones are %s and %s", where, r.Page, repoPlaceholder, ownerPlaceholder))
+		}
+		if r.Type == "" {
+			errs = append(errs, fmt.Errorf("%s: no type: the page would never be created", where))
+		}
+	}
+	return errs
 }
 
 func validRepo(repo string) bool {
@@ -168,14 +214,43 @@ func checkTarget(bundle, page string, bundleOK bool) error {
 }
 
 // Source returns the entry for repo, compared case-insensitively as GitHub
-// does, or nil when the repo is not onboarded.
+// does, else the default filled in for repo, or nil when neither covers it.
 func (m *Map) Source(repo string) *Source {
 	for i := range m.Sources {
 		if strings.EqualFold(m.Sources[i].Repo, repo) {
 			return &m.Sources[i]
 		}
 	}
-	return nil
+	if m.Default == nil {
+		return nil
+	}
+	return m.Default.source(repo)
+}
+
+// source returns a new entry for repo with the placeholders filled in, or nil
+// when one of its pages would not be a concept page inside the bundle.
+func (d *Default) source(repo string) *Source {
+	if !validRepo(repo) {
+		return nil
+	}
+	owner, name, _ := strings.Cut(strings.ToLower(repo), "/")
+	fill := strings.NewReplacer(repoPlaceholder, name, ownerPlaceholder, owner)
+	s := &Source{Repo: repo, Bundle: d.Bundle, Exclude: slices.Clone(d.Exclude)}
+	for _, r := range d.Routes {
+		page := fill.Replace(r.Page)
+		if checkTarget(d.Bundle, page, true) != nil || !conceptPage(page) {
+			return nil
+		}
+		s.Routes = append(s.Routes, Route{Page: page, Type: r.Type, Paths: slices.Clone(r.Paths)})
+	}
+	return s
+}
+
+// conceptPage reports whether page can hold a concept: it has no reserved OKF
+// filename and is not in a .kb directory.
+func conceptPage(page string) bool {
+	base := path.Base(page)
+	return base != "index.md" && base != "log.md" && !slices.Contains(strings.Split(page, "/"), ".kb")
 }
 
 // PageMatch is one planned page and the changed paths that routed to it.

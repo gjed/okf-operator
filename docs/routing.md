@@ -8,6 +8,13 @@ The routing map tells `okf-operator` which source repositories feed a knowledge 
 
 ```yaml
 version: 1
+default: # every source repo that has no entry in sources
+  bundle: repos
+  exclude: ["docs/audits/**", "docs/archive/**"]
+  routes:
+    - page: repos/{repo}.md
+      type: Repository
+      paths: ["README.md", "docs/**"]
 sources:
   - repo: acme/api
     bundle: product
@@ -27,6 +34,7 @@ A complete file is in [`examples/routing.yaml`](../examples/routing.yaml).
 | Key                        | Required | Description                                                                          |
 | -------------------------- | -------- | ------------------------------------------------------------------------------------ |
 | `version`                  | yes      | Must be `1`. Any other value fails loading.                                          |
+| `default`                  | no       | [Entry](#default-entry) for every source repo that has none in `sources`.            |
 | `sources[].repo`           | yes      | Source repo as `owner/name`. Each repo appears at most once, compared ignoring case. |
 | `sources[].bundle`         | yes      | Bundle directory in the knowledge repo that this source writes to.                   |
 | `sources[].exclude`        | no       | Globs for paths that never route, even when a route matches them.                    |
@@ -35,6 +43,35 @@ A complete file is in [`examples/routing.yaml`](../examples/routing.yaml).
 | `sources[].routes[].paths` | yes      | Globs for source paths that route to the page. At least one.                         |
 
 Unknown keys fail loading, so a typo cannot silently disable a route.
+
+## Default entry
+
+`default` takes the keys of a source entry except `repo`. It covers every source repo that has no entry in `sources`. An entry in `sources` replaces the default completely: nothing is merged, not even `exclude`.
+
+**Upgrade first.** Older builds refuse a map with `default` as an unknown key, and then every source fails. Upgrade the controller, and the CLI where you use it, before you add the key.
+
+Two placeholders work in `page`, and only there:
+
+| Placeholder | Stands for                      | `Acme/API` gives |
+| ----------- | ------------------------------- | ---------------- |
+| `{repo}`    | Name of the repo, in lower case | `api`            |
+| `{owner}`   | Its owner, in lower case        | `acme`           |
+
+Every page needs `{repo}`. If your source repos have several owners, use both, as in `repos/{owner}/{repo}.md`. Otherwise two repos of the same name write to the same page.
+
+Before you add a default:
+
+- It also starts to fill pages for the `Source`s you wrote by hand that have no entry yet.
+- Creating a page needs the template `.kb/templates/<type>.md` for the route's `type`. Without it the page is dropped. See [Knowledge repo config](write.md#knowledge-repo-config).
+- `docs/**` can be more than `maxTokensPerPage` allows, and the page is then dropped. Use `exclude` to keep old audits and migration notes out. See [Budget](write.md#budget).
+
+### Repos the default does not cover
+
+A repo is not covered when one of its pages would be named `index.md` or `log.md`, be in a `.kb` directory, or not be a valid page of the bundle. With `repos/{repo}.md`, that is a repo called `index` or `log`. It is handled like any [source not in the map](#sources-not-in-the-map) until you give it an entry in `sources`. A page such as `repos/{repo}/index.md` is reserved for every repo, so that default covers none.
+
+### Moving a repo to its own entry
+
+When you later add an entry for a repo, the page the default created stays where it is. Remove it, or move it to the new page, by hand. Write `repo` in the same case as in the `Source`: the cursor is stored under that name, and a repo without a cursor starts again at its current HEAD.
 
 ## Validation
 
@@ -48,6 +85,12 @@ The file is validated when it is loaded, and every problem is reported in one er
 - two routes of one source give the same page different `type` values
 - a route has no paths
 - a glob in `paths` or `exclude` is invalid
+
+These rules hold for `default` too. Loading also fails when:
+
+- `default` has no routes, or one of its routes has no `type`
+- a page in `default` does not contain `{repo}`
+- a page in `default` contains a `{` or `}` that is not part of `{repo}` or `{owner}`
 
 A routing map that fails to load makes `plan` exit 1.
 
@@ -75,4 +118,4 @@ Later stages never create a `missing` page.
 
 ## Sources not in the map
 
-`plan` for a source repo with no entry succeeds with an empty plan and logs `source not onboarded`.
+A source repo with no entry uses the [default entry](#default-entry). When the map has none, or it does not cover the repo, `plan` succeeds with an empty plan and logs `source not onboarded`, and `reconcile` exits 1.

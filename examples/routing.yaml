@@ -1,6 +1,13 @@
 # Routing map, version 1. Copy to .kb/routing.yaml in the knowledge repo.
 # Schema: docs/routing.md
 version: 1
+default: # every source repo that has no entry in sources
+  bundle: repos
+  exclude: ["docs/audits/**", "docs/archive/**"]
+  routes:
+    - page: repos/{repo}.md
+      type: Repository # required here, needs .kb/templates/Repository.md
+      paths: ["README.md", "docs/**"]
 sources:
   - repo: acme/api
     bundle: product
