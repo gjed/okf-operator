@@ -139,7 +139,7 @@ model:
 
 `limits` bounds the model work of one run, see [Budget](write.md#budget). Both values are at least 1.
 
-- `maxPages`: the most `update` and `create` pages in one run. A reconcile over it runs [in batches](#batches). A `plan` run over it fails at `write` and starts such a reconcile, see [Recovery](#recovery). A [repair](state.md#repairing-a-bot-pr) of a conflicting bot PR regenerates at most this many pages and drops the rest.
+- `maxPages`: the most `update` and `create` pages in one run. A reconcile over it runs [in batches](#batches). A `plan` run over it fails at `write` and starts such a reconcile, see [Recovery](#recovery). A [repair](state.md#repairing-a-bot-pr) of a conflicting bot PR regenerates at most this many pages and drops the rest. A [rebuild on request](state.md#rebuilding-a-bot-pr-on-request) also writes at most this many; the others keep the version they have in the PR.
 - `maxTokensPerPage`: the most tokens for one page, for `write` and for `review`; the review prompt holds the page before and after plus the diffs. A page over it is dropped with `over_budget` and the others are proposed. Raising the limit retries those pages without waiting for the schedule: the next run of each `Source` that has one, at most `requeueInterval` later, is a reconcile, see [Source status](#source-status). What the prompt does not use is sent to the model endpoint as `max_tokens`, so a limit above the model's context window or output cap can make the endpoint reject the call.
 
 After upgrading from a release without `limits`, apply the CRDs, see [Install](#install).
@@ -203,9 +203,11 @@ Point the writer App's webhook, or a repository webhook on each source repo, at 
 
 1. Bodies over 5 MiB answer 413.
 1. `X-Hub-Signature-256` is checked with HMAC-SHA256, in constant time, against the webhook secret of every `KnowledgeBase`. A missing header or no match answers 401 and queues nothing. Several knowledge bases may share one secret.
-1. An event from the knowledge repo of a matching knowledge base, or sent by the writer or review App's bot user, is dropped.
-1. Only `push` to the default branch and `pull_request` `closed` with `merged: true` into the default branch queue anything, `ping` included.
-1. The queued `Source`s are those of the event's repository whose knowledge base's secret matched. Anything that queues nothing answers 202.
+1. An event from the knowledge repo of a matching knowledge base, or sent by the writer or review App's bot user, is dropped. The one exception is a person who ticks the [rebuild box](state.md#rebuilding-a-bot-pr-on-request) of an open bot PR: that `pull_request` `edited` event queues the `Source`s of the PR's source repo in that knowledge base.
+1. Of all other events, `ping` included, only `push` to the default branch and `pull_request` `closed` with `merged: true` into the default branch queue anything.
+1. For those two, the queued `Source`s are those of the event's repository whose knowledge base's secret matched. Anything that queues nothing answers 202.
+
+With a webhook on each source repo instead of the App's, the knowledge repo sends no event. A ticked rebuild box is then read by the next run, at most `requeueInterval` later. Between two [batches](#batches) of a reconcile a tick waits for the next batch, at most 5 minutes, with or without the event.
 
 The bot logins come from `GET /app` and are learned on each knowledge base's first run. The receiver runs on the leader only, and only the leader reports Ready, so the Service sends deliveries to it alone. A stopping leader releases its Lease at once. Keep the Deployment's `Recreate` strategy: under `RollingUpdate` a new Pod would wait for the old Pod's Lease and never become Ready.
 
@@ -213,13 +215,13 @@ The bot logins come from `GET /app` and are learned on each knowledge base's fir
 
 1. Read the writer App Secret and the writer model key, or exchange the writer's [workload identity](#workload-identity) token, so that a wrong rule fails before any repository work.
 1. Record declined bot PRs, see [Operator state](state.md#declined-ranges).
-1. Find the open bot PR and read its `mergeable_state`. A PR that is `behind` is updated with update-branch and a `dirty` one has its conflicting pages regenerated, see [Repairing a bot PR](state.md#repairing-a-bot-pr). Approvals of the review App on any other commit of the PR are dismissed. The checkout commit is the PR's head after the repair, else the default branch head.
+1. Find the open bot PR. If its rebuild box is ticked, rebuild it, see [Rebuilding a bot PR on request](state.md#rebuilding-a-bot-pr-on-request). Otherwise read its `mergeable_state`. A PR that is `behind` is updated with update-branch and a `dirty` one has its conflicting pages regenerated, see [Repairing a bot PR](state.md#repairing-a-bot-pr). Approvals of the review App on any other commit of the PR are dismissed. The checkout commit is the PR's head after the repair, else the default branch head.
 1. Download that commit with `GET /repos/{owner}/{repo}/tarball/{sha}` into a temporary directory, removed after the run. The image has no git.
 1. Read `.kb/routing.yaml` from the default branch head, as the README asks CLI users to pass with `--routing`: the bot branch's copy is as old as its PR.
 1. `plan`, or `reconcile` while one runs [in batches](#batches), or when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery), or when a page was dropped over a token limit that has been raised since, see [Source status](#source-status). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too, except after a raised token limit. That reconcile counts its waits from when `Reconciled` turned `False`, so if an earlier reconcile had already failed, it waits for that backoff first.
 1. `write` against the checkout, then `propose` with the checkout commit as the knowledge base. If the knowledge repo moved meanwhile, the pages are kept or the run is retried soon, see [Serialisation](#serialisation).
 1. Only for a `plan` run whose `propose` opened or updated the PR: `gate` without the review. If it passes, read the review App Secret and the reviewer model key (or exchange the reviewer's token), run `review`, `gate` with the review result, and `approve` with the review App.
-1. A run whose `propose` pushed nothing, while the bot PR head is still the one the controller last pushed, runs `gate` without the review on that head again, with the plan remembered from that push. It does not review or approve, unless this run's repair moved the head: then, unless it regenerated pages from their provenance, it runs the full step above on the repaired head, with the plan of the whole range, so the approval the repair dismissed is given again. If the head moved during the run, or the PR was merged or closed, nothing is gated, reviewed or approved: the controller has no plan for what is there now.
+1. A run whose `propose` pushed nothing, while the bot PR head is still the one the controller last pushed, runs `gate` without the review on that head again, with the plan remembered from that push. It does not review or approve, unless this run's repair moved the head: then, unless it regenerated pages from their provenance or a rebuild kept a page of the old head, it runs the full step above on the repaired head, with the plan of the whole range, so the approval the repair dismissed is given again. If the head moved during the run, or the PR was merged or closed, nothing is gated, reviewed or approved: the controller has no plan for what is there now.
 
 The deterministic gate runs first, so a PR that can never auto-merge costs no reviewer tokens. A reconcile PR always goes to a human, and a run whose `propose` pushed nothing only gates again, apart from the repaired head above. `review` reads GitHub as the writer App: the review App is installed on the knowledge repo only and is used to approve and dismiss.
 
@@ -322,7 +324,7 @@ A malformed `ruleID` or `workspaceID` is refused with `400`, and the error names
 | `okf.controller.prs.approved`     | counter   |      |                                                 |
 | `okf.controller.cursor.staleness` | gauge     | s    | `okf.source.repo`                               |
 
-`propose` adds `okf.propose.prs.repaired` (counter, `{pr}`) for every repair of an open bot PR, with `okf.source.repo` and `okf.propose.repair`: `update_branch` for a behind PR and `regenerate` for a conflicting one. It is not part of the per-run `okf.propose.prs.opened` and `okf.propose.prs.updated` counts.
+`propose` adds `okf.propose.prs.repaired` (counter, `{pr}`) for every repair of an open bot PR, with `okf.source.repo` and `okf.propose.repair`: `update_branch` for a behind PR, `regenerate` for a conflicting one and `rebuild` for one whose rebuild box was ticked. It is not part of the per-run `okf.propose.prs.opened` and `okf.propose.prs.updated` counts.
 
 Drop reasons: `signature`, `too_large`, `malformed`, `knowledge_repo`, `bot`, `ignored_event`, `no_source`.
 

@@ -258,14 +258,14 @@ func (r *run) pipeline(ctx context.Context) error {
 	repairs := propose.GitHubKnowledge{Clients: kbWrite, Repo: r.kbRepo, Poll: r.MergePoll}
 	key := strings.ToLower(r.kbRepo + " " + r.source)
 	// head is where the run builds: base is the open bot PR's head (after an
-	// update-branch), else the default branch head. A conflicting PR is
-	// checked out only once it is repaired, so base is its old head until then.
-	// repaired is true when this run moved the PR's head, by update-branch or
-	// by the regeneration commit.
+	// update-branch), else the default branch head. A PR that conflicts
+	// (dirty) or whose rebuild box is ticked (rebuild) is checked out only once
+	// it is repaired, so base is its old head until then. repaired is true when
+	// this run moved the PR's head, by update-branch or by the repair commit.
 	type head struct {
 		defBranch, defHead, base string
 		pull                     *propose.Pull
-		dirty, repaired          bool
+		dirty, rebuild, repaired bool
 	}
 	h, err := stage(ctx, r, StageCheckout, func(ctx context.Context) (head, error) {
 		defBranch, defHead, err := knowledge.DefaultBranch(ctx)
@@ -280,6 +280,12 @@ func (r *run) pipeline(ctx context.Context) error {
 		h := head{defBranch: defBranch, defHead: defHead, base: defHead, pull: pull}
 		if pull != nil {
 			r.out.PR = &v1alpha1.PullRequest{Number: pull.Number, URL: pull.URL}
+			if propose.RebuildRequested(pull.Body) {
+				// The rebuild would throw an update-branch away.
+				r.logger.InfoContext(ctx, "bot PR rebuild requested", "pr", pull.Number)
+				h.base, h.rebuild = pull.HeadSHA, true
+				return h, nil
+			}
 			synced, err := propose.SyncPull(ctx, repairs, r.source, pull)
 			if err != nil {
 				return head{}, err
@@ -301,7 +307,7 @@ func (r *run) pipeline(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !h.dirty {
+	if !h.dirty && !h.rebuild {
 		// A moved head, whether this run's update-branch or an earlier run's
 		// repair that failed afterwards, leaves approvals of the old head
 		// behind. They go before anything else can fail.
@@ -337,8 +343,9 @@ func (r *run) pipeline(ctx context.Context) error {
 
 	cur := cursor.Reader{Clients: kbRead, KnowledgeRepo: r.kbRepo}
 	differ := plan.GitHubDiffer{Clients: srcRead}
-	fromProvenance := false
-	if h.dirty {
+	// unplanned is true when no plan describes the repaired head.
+	unplanned := false
+	if h.dirty || h.rebuild {
 		repairDir := ""
 		var dropped []v1alpha1.DroppedPage
 		defer func() {
@@ -347,7 +354,7 @@ func (r *run) pipeline(ctx context.Context) error {
 			}
 		}()
 		rep, err := stage(ctx, r, StageRepair, func(ctx context.Context) (*propose.Repaired, error) {
-			rep, err := propose.Repair(ctx, propose.RepairInput{
+			in := propose.RepairInput{
 				Knowledge: repairs, Source: r.source, Pull: h.pull, DefBranch: h.defBranch, DefHead: h.defHead, Logger: r.logger,
 				Regenerate: func(ctx context.Context, conflicts []string, from, to string) (*propose.Regenerated, error) {
 					var err error
@@ -358,7 +365,7 @@ func (r *run) pipeline(ctx context.Context) error {
 						return nil, err
 					}
 					tree := reconcile.GitHubTree{Clients: srcRead}
-					rg, err := r.regenerate(ctx, rm, differ, tree, writer, repairDir, conflicts, from, to)
+					rg, err := r.regenerate(ctx, rm, differ, tree, writer, repairDir, conflicts, from, to, h.rebuild)
 					if err == nil {
 						dropped = droppedPages(rg.Report, kb)
 						for _, l := range rg.Left {
@@ -369,12 +376,16 @@ func (r *run) pipeline(ctx context.Context) error {
 					}
 					return rg, err
 				},
-			})
-			return rep, err
+			}
+			if h.rebuild {
+				return propose.Rebuild(ctx, in, r.secrets.Redact)
+			}
+			return propose.Repair(ctx, in)
 		})
-		// A Repaired value means the repair was pushed, even with an error.
+		// A Repaired value means the repair was pushed, even with an error. A
+		// page that keeps the PR's version is not stale.
 		if rep != nil {
-			r.out.RepairDropped = dropped
+			r.out.RepairDropped = slices.DeleteFunc(dropped, func(d v1alpha1.DroppedPage) bool { return slices.Contains(rep.Kept, d.Path) })
 		}
 		if err != nil {
 			return err
@@ -387,14 +398,15 @@ func (r *run) pipeline(ctx context.Context) error {
 		}); err != nil {
 			return err
 		}
-		// No plan describes pages regenerated from their provenance, so
-		// that head goes to a human.
-		fromProvenance = rep.FromProvenance
+		// No plan describes pages regenerated from their provenance, or pages
+		// of the old head that a rebuild kept, so that head goes to a human.
+		unplanned = rep.FromProvenance || len(rep.Kept) > 0
 		p := rep.Plan
-		if p == nil && !fromProvenance {
+		if p == nil && !unplanned {
 			p = r.gated.get(key, h.pull.HeadSHA)
 		}
-		if p != nil {
+		// Without a plan, a rebuild also drops the one of the old head.
+		if p != nil || h.rebuild {
 			r.gated.put(key, rep.Head, p)
 		}
 		h.base, h.repaired = rep.Head, true
@@ -439,6 +451,7 @@ func (r *run) pipeline(ctx context.Context) error {
 			KnowledgeRepo: r.kbRepo,
 			KnowledgeDir:  dir,
 			Base:          h.base,
+			RebuildBox:    true,
 			Logger:        r.logger,
 		})
 	})
@@ -479,8 +492,8 @@ func (r *run) pipeline(ctx context.Context) error {
 		return nil
 	}
 	// A reconcile PR always goes to a human, and so does a PR this run
-	// repaired from provenance.
-	if p.Version != plan.Version || res.PR == nil || fromProvenance {
+	// repaired without a plan for its whole head.
+	if p.Version != plan.Version || res.PR == nil || unplanned {
 		return nil
 	}
 	r.gated.put(key, res.Commit, p)
@@ -568,7 +581,11 @@ func (c fixedCursor) Read(context.Context, string) (string, bool, error) { retur
 // them over the source range from..to and returns the plan of the whole range,
 // which is the plan behind the repaired head. When from is empty, or the range
 // is incomplete or diverged, it reconciles the pages at to instead.
-func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHubDiffer, tree reconcile.TreeLister, writer *model.Client, dir string, conflicts []string, from, to string) (*propose.Regenerated, error) {
+//
+// For a rebuild, conflicts are all paths the PR changed. It then writes every
+// page of the range, or those of conflicts that are routed pages, and leaves
+// the other paths to propose.Rebuild.
+func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHubDiffer, tree reconcile.TreeLister, writer *model.Client, dir string, conflicts []string, from, to string, rebuild bool) (*propose.Regenerated, error) {
 	var full, sub *plan.Plan
 	var left []propose.LeftPage
 	if from != "" {
@@ -585,7 +602,7 @@ func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHu
 			full, sub = p, new(*p)
 			sub.Pages = nil
 			for _, pg := range p.Pages {
-				if slices.Contains(conflicts, pg.Path) {
+				if rebuild || slices.Contains(conflicts, pg.Path) {
 					sub.Pages = append(sub.Pages, pg)
 				}
 			}
@@ -596,7 +613,7 @@ func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHu
 		var err error
 		sub, err = reconcile.Build(ctx, r.source, to, reconcile.Deps{
 			Routing: rm, Cursor: fixedCursor(to), Differ: differ, Tree: tree, KnowledgeDir: dir, Logger: r.logger,
-			Only: conflicts,
+			Only: conflicts, Rewrite: rebuild,
 			Skipped: func(page, reason string) {
 				left = append(left, propose.LeftPage{Path: page, Reason: reason})
 			},
@@ -607,8 +624,10 @@ func (r *run) regenerate(ctx context.Context, rm *routing.Map, differ plan.GitHu
 	}
 	left = append(left, capPages(sub, maxPages)...)
 	// Refuse before the model is called for the other pages.
-	if err := propose.CheckCoverage(sub, left, conflicts); err != nil {
-		return nil, err
+	if !rebuild {
+		if err := propose.CheckCoverage(sub, left, conflicts); err != nil {
+			return nil, err
+		}
 	}
 	rep, err := write.Run(ctx, sub, r.writeDeps(differ, writer, dir))
 	if err != nil {

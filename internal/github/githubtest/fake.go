@@ -414,7 +414,8 @@ func nextState(states *[]string) string {
 }
 
 // pull answers GET /pulls/{n} for a pull request set with SetPull or, failing
-// that, one added with AddPullRequest.
+// that, one added with AddPullRequest. One that is both has the body and the
+// state of the latter.
 func (f *Fake) pull(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	p, ok := f.pulls[pullKey(r)]
@@ -425,18 +426,18 @@ func (f *Fake) pull(w http.ResponseWriter, r *http.Request) {
 	}
 	n, _ := strconv.Atoi(r.PathValue("n"))
 	var added map[string]any
-	if !ok {
-		repo := repoKey(r)
-		g := f.gitRepo(repo)
-		for _, gp := range g.pulls {
-			if gp.Number == n {
-				added = f.pullJSON(repo, g, gp)
+	repo := repoKey(r)
+	g := f.gitRepo(repo)
+	for _, gp := range g.pulls {
+		if gp.Number == n {
+			added = f.pullJSON(repo, g, gp)
+			if !ok {
 				added["mergeable_state"] = nextState(&gp.MergeStates)
 			}
 		}
 	}
 	f.mu.Unlock()
-	if added != nil {
+	if added != nil && !ok {
 		WriteJSON(w, http.StatusOK, added)
 		return
 	}
@@ -447,13 +448,17 @@ func (f *Fake) pull(w http.ResponseWriter, r *http.Request) {
 	if p.ChangedFiles == 0 {
 		p.ChangedFiles = files
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"number":          n,
 		"changed_files":   p.ChangedFiles,
 		"head":            map[string]any{"sha": p.Head},
 		"base":            map[string]any{"ref": p.BaseRef},
 		"mergeable_state": state,
-	})
+	}
+	if added != nil {
+		out["body"], out["state"] = added["body"], added["state"]
+	}
+	WriteJSON(w, http.StatusOK, out)
 }
 
 // listPullFiles serves one page of a pull request's files and a Link header to the
