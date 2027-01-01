@@ -59,10 +59,9 @@ Two placeholders work in `page`, and only there:
 
 Every page needs `{repo}`. If your source repos have several owners, use both, as in `repos/{owner}/{repo}.md`. Otherwise two repos of the same name write to the same page.
 
-Let a placeholder fill a whole path segment, apart from `.md`, as in `repos/{repo}.md` or `repos/{repo}/api.md`. Next to other text, two repos can still get the same page and overwrite each other's content in turn:
+A placeholder must fill a whole path segment, apart from the `.md` at the end: `repos/{repo}.md` and `repos/{repo}/api.md` load, `repos/{repo}-api.md` and `repos/{owner}-{repo}.md` do not. Next to other text, two repos could get the same page: with `repos/{repo}.md` and `repos/{repo}-api.md`, both `acme/web` and `acme/web-api` would write to `repos/web-api.md`.
 
-- With `repos/{repo}.md` and `repos/{repo}-api.md`, both `acme/web` and `acme/web-api` write to `repos/web-api.md`.
-- With `repos/{owner}-{repo}.md`, both `a-b/c` and `a/b-c` write to `repos/a-b-c.md`.
+With several routes, start every page with the same segments, such as `repos/{owner}/{repo}/`. Loading does not check this: with `repos/{repo}/api.md` and `repos/{owner}/{repo}.md`, both `acme/api` and `other/acme` write to `repos/acme/api.md`.
 
 Before you add a default:
 
@@ -97,6 +96,7 @@ These rules hold for `default` too. Loading also fails when:
 - the bundle of `default` contains a `{` or `}`
 - a page in `default` does not contain `{repo}`
 - a page in `default` contains a `{` or `}` that is not part of `{repo}` or `{owner}`
+- a placeholder in a page of `default` shares its path segment with other text, apart from the `.md` at the end
 
 A routing map that fails to load makes `plan` exit 1.
 

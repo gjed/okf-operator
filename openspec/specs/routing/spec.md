@@ -142,6 +142,25 @@ The default SHALL follow the rules for the bundle, globs, paths, target pages an
 - **WHEN** the default has the key `repo`
 - **THEN** loading fails and the error names the key
 
+### Requirement: Placeholders fill a whole path segment
+
+In a default page, `{repo}` and `{owner}` SHALL each fill a whole path segment, leaving out the `.md` extension of the page. A placeholder next to other text SHALL fail loading.
+
+#### Scenario: Placeholder next to other text
+
+- **WHEN** the default has the pages `repos/{repo}.md` and `repos/{repo}-api.md`, so that `acme/web` and `acme/web-api` would share `repos/web-api.md`
+- **THEN** loading fails and the error names `repos/{repo}-api.md`
+
+#### Scenario: Two placeholders in one segment
+
+- **WHEN** a default page is `repos/{owner}-{repo}.md`
+- **THEN** loading fails
+
+#### Scenario: Whole segments
+
+- **WHEN** the default has the pages `repos/{owner}/{repo}.md` and `repos/{owner}/{repo}/api.md`
+- **THEN** loading succeeds
+
 ### Requirement: Repos the default does not cover
 
 A repo SHALL NOT be covered by the default when, with the placeholders filled in, one of its pages is named `index.md` or `log.md`, is in a `.kb` directory, or is not a valid target page of the bundle. Such a repo SHALL be treated as not onboarded unless it has an entry in `sources`.
