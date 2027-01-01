@@ -177,11 +177,27 @@ func (d *Default) validate() []error {
 		if strings.ContainsAny(known.Replace(r.Page), "{}") {
 			errs = append(errs, fmt.Errorf("%s: page %q has an unknown placeholder: the known ones are %s and %s", where, r.Page, repoPlaceholder, ownerPlaceholder))
 		}
+		if !wholeSegments(r.Page) {
+			errs = append(errs, fmt.Errorf("%s: page %q has a placeholder next to other text: it must fill a whole path segment, or two repos could write to one page", where, r.Page))
+		}
 		if r.Type == "" {
 			errs = append(errs, fmt.Errorf("%s: no type: the page would never be created", where))
 		}
 	}
 	return errs
+}
+
+// wholeSegments reports whether every placeholder in page fills a whole path
+// segment, leaving out the .md extension of the page.
+func wholeSegments(page string) bool {
+	for _, seg := range strings.Split(strings.TrimSuffix(page, ".md"), "/") {
+		for _, p := range []string{repoPlaceholder, ownerPlaceholder} {
+			if strings.Contains(seg, p) && seg != p {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validRepo(repo string) bool {

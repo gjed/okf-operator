@@ -92,7 +92,7 @@ func TestDefaultDoesNotCover(t *testing.T) {
 
 // One bad page is enough: the repo is not covered by the other routes either.
 func TestDefaultDoesNotCoverPartly(t *testing.T) {
-	m := parse(t, strings.Replace(withDefault, "sources:", `    - page: repos/{repo}-api.md
+	m := parse(t, strings.Replace(withDefault, "sources:", `    - page: repos/{repo}/api.md
       type: API
       paths: ["api/**"]
 sources:`, 1))
@@ -148,6 +148,12 @@ func TestParseDefaultFails(t *testing.T) {
 		{"placeholder in upper case", replace(page, "repos/{Repo}.md"), []string{"does not contain {repo}", "unknown placeholder"}},
 		{"stray brace", replace(page, "repos/{repo}}.md"), []string{"unknown placeholder"}},
 		{"nested placeholder", replace(page, "repos/{repo}/{re{repo}po}.md"), []string{"unknown placeholder"}},
+		{"overlapping names", replace("sources:", "    - page: repos/{repo}-api.md\n      type: API\n      paths: [\"api/**\"]\nsources:"),
+			[]string{`default routes[1]: page "repos/{repo}-api.md" has a placeholder next to other text`}},
+		{"text before a placeholder", replace(page, "repos/kb-{repo}/api.md"), []string{"next to other text"}},
+		{"owner and repo in one segment", replace(page, "repos/{owner}-{repo}.md"), []string{"next to other text"}},
+		{"owner next to text", replace(page, "repos/by-{owner}/{repo}.md"), []string{"next to other text"}},
+		{"extension on a directory", replace(page, "repos/{repo}.md/api.md"), []string{"next to other text"}},
 		{"no type", replace("      type: Repository\n", ""), []string{"default routes[0]: no type"}},
 		{"no routes", "version: 1\ndefault:\n  bundle: repos\n", []string{"default: no routes"}},
 		{"every problem at once", strings.NewReplacer("bundle: repos", "bundle: /repos", "      type: Repository\n", "", "acme/api", "acme").Replace(withDefault),

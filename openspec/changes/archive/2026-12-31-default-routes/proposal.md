@@ -7,7 +7,7 @@ Every source repo needs its own entry in `.kb/routing.yaml`, also when all of th
 ## What Changes
 
 - The routing map takes an optional top-level key `default`, with the keys of a source entry except `repo`. It covers every source repo without an entry of its own.
-- `{repo}` and `{owner}` in a default page are replaced with the repo's name and owner in lower case.
+- `{repo}` and `{owner}` in a default page are replaced with the repo's name and owner in lower case. Each fills a whole path segment.
 - An entry in `sources` replaces the default completely.
 - A repo whose default page would not be a concept page, such as `index.md`, is not covered.
 - The map stays at version 1. A build without this change refuses the new key, so it is upgraded first. A map without `default` behaves as before.
@@ -20,7 +20,7 @@ None.
 
 ### Modified Capabilities
 
-- `routing`: the new "Default entry", "Default entry validation" and "Repos the default does not cover".
+- `routing`: the new "Default entry", "Default entry validation", "Placeholders fill a whole path segment" and "Repos the default does not cover".
 - `change-plan`: "Source not in routing map".
 - `reconcile`: "One onboarded source per run".
 

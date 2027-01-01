@@ -18,12 +18,13 @@
 - **Lower case in pages.** GitHub ignores case in names, so two spellings of one repo must not give two pages. The entry keeps the spelling it was asked for, because cursors are stored under it.
 - **Version 1 stays.** A new version would break every existing map. Older builds already refuse unknown keys, so they fail with a clear error instead of ignoring the default.
 - **A type is required.** Without one a missing page is never created, and nobody creates pages by hand for repos they did not list.
+- **A placeholder fills a whole path segment.** Next to other text, `web` and `web-api` could share a page and overwrite each other's content in turn. Repo and owner names hold no `/`, so a whole segment keeps them apart. The rule also refuses single pages that would be safe, such as `repos/kb-{repo}.md`; `repos/kb/{repo}.md` does the same.
 - **A repo the default cannot cover is treated as unknown.** It is only known when the repo is looked up, so it cannot fail loading. If one page of several is not usable, the repo is not covered at all: a partial default would be hard to notice.
 
 ## Risks / Trade-offs
 
 - [Two repos of the same name and different owners write to one page] → documented; `{owner}` in the page separates them.
-- [Two repos whose names overlap write to one page when a placeholder shares its path segment with other text] → documented; a placeholder that fills the whole segment avoids it.
+- [Two routes that put `{owner}` and `{repo}` in different places, such as `repos/{repo}/api.md` and `repos/{owner}/{repo}.md`, can still give two repos one page] → documented; pages that start with the same segments avoid it.
 - [Adding a default starts pages for `Source`s that had no entry] → documented; it is the purpose of the key.
 - [A page that is reserved for every repo, such as `repos/{repo}/index.md`, loads and covers nothing] → documented; the log says `source not onboarded`.
 
