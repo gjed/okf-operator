@@ -39,6 +39,7 @@ type PullRequest struct {
 	Title, Body string
 	Head, Base  string // branch names
 	State       string // open or closed
+	Fork        bool   // the head branch is in a fork
 	MergedAt    string // RFC 3339 merge time of a merged PR, else empty
 	// MergeStates are the mergeable_state values successive reads of the pull
 	// request answer; the last one repeats. Empty answers no state.
@@ -717,6 +718,10 @@ func (f *Fake) pullJSON(repo string, g *gitRepo, p *PullRequest) map[string]any 
 	if p.MergedAt != "" {
 		mergedAt = p.MergedAt
 	}
+	headRepo := 1
+	if p.Fork {
+		headRepo = 2
+	}
 	return map[string]any{
 		"merged_at": mergedAt,
 		"number":    p.Number,
@@ -724,8 +729,8 @@ func (f *Fake) pullJSON(repo string, g *gitRepo, p *PullRequest) map[string]any 
 		"title":     p.Title,
 		"body":      p.Body,
 		"html_url":  fmt.Sprintf("%s/%s/pull/%d", f.URL, repo, p.Number),
-		"head":      map[string]any{"ref": p.Head, "sha": g.refs["heads/"+p.Head]},
-		"base":      map[string]any{"ref": p.Base},
+		"head":      map[string]any{"ref": p.Head, "sha": g.refs["heads/"+p.Head], "repo": map[string]any{"id": headRepo}},
+		"base":      map[string]any{"ref": p.Base, "repo": map[string]any{"id": 1}},
 	}
 }
 
@@ -747,7 +752,7 @@ func (f *Fake) listPulls(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, f.pullJSON(repo, g, p))
 	}
-	WriteJSON(w, http.StatusOK, out)
+	WriteJSON(w, http.StatusOK, page(f, w, r, out, 0))
 }
 
 // UpdateBranch is one recorded PUT /repos/{repo}/pulls/{n}/update-branch.

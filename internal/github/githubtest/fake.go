@@ -63,6 +63,76 @@ type Fake struct {
 	listed        map[string][]StoredReview
 
 	updateBranches []UpdateBranch
+	inst           Installation
+}
+
+// Installation is the App's installation on one account and the repositories
+// GET /installation/repositories lists.
+type Installation struct {
+	Owner string
+	// User makes the account a user: the organization lookup answers 404.
+	User  bool
+	Repos []InstallationRepo
+	// PageSize caps the page size a request asks for; zero does not.
+	PageSize int
+	// TotalCount overrides total_count; nil is the number of Repos.
+	TotalCount *int
+	// FailPage is the page that answers 502; zero is none.
+	FailPage int
+}
+
+// InstallationRepo is one listed repository.
+type InstallationRepo struct {
+	ID         int64          `json:"id"`
+	FullName   string         `json:"full_name"`
+	Topics     []string       `json:"topics"`
+	Properties map[string]any `json:"custom_properties"`
+	Archived   bool           `json:"archived"`
+	Disabled   bool           `json:"disabled"`
+}
+
+// SetInstallation sets the App's installation. A repository without an ID gets
+// its position.
+func (f *Fake) SetInstallation(in Installation) {
+	in.Repos = append([]InstallationRepo(nil), in.Repos...)
+	for i := range in.Repos {
+		if in.Repos[i].ID == 0 {
+			in.Repos[i].ID = int64(i + 1)
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.inst = in
+}
+
+// accountInstallation answers the installation lookup of an organization or a
+// user.
+func (f *Fake) accountInstallation(user bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		in := f.inst
+		f.mu.Unlock()
+		if in.Owner == "" || in.User != user || !strings.EqualFold(in.Owner, r.PathValue("owner")) {
+			NotFound(w)
+			return
+		}
+		f.installation(w, r)
+	}
+}
+
+func (f *Fake) installationRepos(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	in := f.inst
+	f.mu.Unlock()
+	if n, _ := strconv.Atoi(r.URL.Query().Get("page")); in.FailPage > 0 && max(n, 1) == in.FailPage {
+		WriteJSON(w, http.StatusBadGateway, map[string]string{"message": "Bad Gateway"})
+		return
+	}
+	total := len(in.Repos)
+	if in.TotalCount != nil {
+		total = *in.TotalCount
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"total_count": total, "repositories": page(f, w, r, in.Repos, in.PageSize)})
 }
 
 // Review is one recorded POST /repos/{repo}/pulls/{n}/reviews.
@@ -214,6 +284,9 @@ func New(t testing.TB) *Fake {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", f.installation)
+	mux.HandleFunc("GET /orgs/{owner}/installation", f.accountInstallation(false))
+	mux.HandleFunc("GET /users/{owner}/installation", f.accountInstallation(true))
+	mux.HandleFunc("GET /installation/repositories", f.installationRepos)
 	mux.HandleFunc("GET /app", f.app)
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", f.accessToken)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/contents/{path...}", f.contents)
@@ -461,8 +534,7 @@ func (f *Fake) pull(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, out)
 }
 
-// listPullFiles serves one page of a pull request's files and a Link header to the
-// next page, as GitHub paginates them.
+// listPullFiles serves one page of a pull request's files.
 func (f *Fake) listPullFiles(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	_, ok := f.pulls[pullKey(r)]
@@ -472,23 +544,32 @@ func (f *Fake) listPullFiles(w http.ResponseWriter, r *http.Request) {
 		NotFound(w)
 		return
 	}
+	WriteJSON(w, http.StatusOK, page(f, w, r, all, 0))
+}
+
+// page returns the page of all that r asks for, of at most limit items unless
+// limit is zero, and sets a Link header to the next one, as GitHub paginates.
+func page[T any](f *Fake, w http.ResponseWriter, r *http.Request, all []T, limit int) []T {
 	per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
 	if per <= 0 {
 		per = 30
 	}
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	page = max(page, 1)
-	start := min((page-1)*per, len(all))
+	if limit > 0 {
+		per = min(per, limit)
+	}
+	n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	n = max(n, 1)
+	start := min((n-1)*per, len(all))
 	end := min(start+per, len(all))
 	if end < len(all) {
 		next := *r.URL
 		q := next.Query()
-		q.Set("page", strconv.Itoa(page+1))
+		q.Set("page", strconv.Itoa(n+1))
 		q.Set("per_page", strconv.Itoa(per))
 		next.RawQuery = q.Encode()
 		w.Header().Set("Link", `<`+f.URL+next.RequestURI()+`>; rel="next"`)
 	}
-	WriteJSON(w, http.StatusOK, append([]PullFile{}, all[start:end]...))
+	return append([]T{}, all[start:end]...)
 }
 
 // createReview records a review on a pull request set with SetPull.
