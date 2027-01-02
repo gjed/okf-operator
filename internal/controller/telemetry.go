@@ -34,6 +34,11 @@ const (
 	attrStage   = "okf.controller.stage"
 	attrSource  = "okf.source.repo"
 	attrKB      = "okf.knowledge.repo"
+
+	attrMatched = "okf.discovery.matched"
+	attrCreated = "okf.discovery.created"
+	attrDeleted = "okf.discovery.deleted"
+	attrWaiting = "okf.discovery.waiting"
 )
 
 func count(ctx context.Context, name, desc, unit string, attrs ...attribute.KeyValue) {

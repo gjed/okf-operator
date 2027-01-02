@@ -25,6 +25,13 @@ const (
 	StageReview        = "review"
 	StageApprove       = "approve"
 	StageDismiss       = "dismiss"
+
+	// The stages only a discovery run has.
+	StageListing = "listing"
+	StagePulls   = "pulls"
+	StageDelete  = "delete"
+	StageOnboard = "onboard"
+	StageCreate  = "create"
 )
 
 // Job is one run of a Source.
