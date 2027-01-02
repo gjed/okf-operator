@@ -51,6 +51,7 @@ The Deployment runs one replica with the `Recreate` strategy, a non-root user, a
 | `serviceAccount.name`                                       | release name                    |                                                                                      |
 | `serviceAccount.annotations`                                | `{}`                            |                                                                                      |
 | `workloadIdentity.enabled`                                  | `false`                         | Allow [workload identity](#workload-identity) instead of model API keys              |
+| `discovery.enabled`                                         | `false`                         | Allow [discovery](#discovery): `create` and `delete` on `sources`                    |
 | `secrets`                                                   | `[]`                            | `{namespace, names}` entries; the controller may `get` exactly these Secrets         |
 | `otlpEndpoint`                                              | empty                           | Sets `OTEL_EXPORTER_OTLP_ENDPOINT`; empty exports nothing                            |
 | `env`                                                       | `[]`                            | Extra environment variables, for example `GITHUB_API_URL`                            |
@@ -111,6 +112,9 @@ spec:
   limits:                     # optional
     maxPages: 10              # default
     maxTokensPerPage: 16000   # default
+  discovery:                  # optional, see Discovery
+    owner: example-org
+    topics: [okf]
 ---
 apiVersion: okf.dev/v1alpha1
 kind: Source
@@ -181,6 +185,7 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 | `lastReconcileAttemptTime` | When the last reconcile run or batch, successful or not, finished                                                             |
 | `reconcileProgress`        | Between [batches](#batches) only: their repos, the `commit` they run at, the page they got to (`after`) and `pagesLeft`       |
 | `droppedPages`             | Path, drop reason and token limit the page was over, if any (`maxTokensPerPage`), of the pages runs left as they were         |
+| `onboardedTime`            | Set once by [discovery](#the-limit-on-new-repos), when a `Source` it created no longer holds a place                          |
 
 `lastCursor` is informational: every run reads the cursor from `kb-state`. Every run also records a `RunSucceeded` or `RunFailed` event on the `Source`.
 
@@ -195,7 +200,75 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 
 Model credentials fail at `credentials` for the writer and at `review` for the reviewer.
 
-Failure stages: `knowledgebase`, `credentials`, `declined`, `checkout`, `routing`, `repair`, `plan`, `reconcile`, `write`, `propose`, `gate`, `review`, `approve`, `dismiss`.
+Failure stages of a run: `knowledgebase`, `credentials`, `declined`, `checkout`, `routing`, `repair`, `plan`, `reconcile`, `write`, `propose`, `gate`, `review`, `approve`, `dismiss`.
+
+### KnowledgeBase status
+
+Only [discovery](#discovery) writes it. Without `spec.discovery` it is empty.
+
+| Field                    | Meaning                                                                                                          |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `conditions[Discovered]` | `True` with the numbers of the last run, or `False` with the redacted error and reason `<Stage>Failed`           |
+| `lastDiscoveryTime`      | When the last complete discovery finished                                                                        |
+| `matchingRepositories`   | How many repos match, with or without a route                                                                    |
+| `onboardingRepositories` | The repos that hold one of the 5 places, see [The limit on new repos](#the-limit-on-new-repos)                   |
+| `waitingRepositories`    | How many repos wait for a place                                                                                  |
+| `unroutedRepositories`   | The first 20 matching repos that no route covers; the condition's message has their number                       |
+
+A failed run also records a `DiscoveryFailed` event on the `KnowledgeBase`. Its stages are `credentials`, `listing`, `routing`, `pulls`, `delete`, `onboard` and `create`. After a failure in one of the first four, the other fields still show the last complete run.
+
+## Discovery
+
+With `spec.discovery` the controller finds the source repos itself and creates a `Source` for each. A repo opts in on GitHub, with no change to the cluster manifests.
+
+```yaml
+spec:
+  discovery:
+    owner: example-org
+    topics: [okf]              # the repo has all of these topics
+    properties:                # and all of these custom property values
+      knowledge-base: infra
+    interval: 1h               # default, at least 1m
+```
+
+At least one topic or property is required. Topics are in lower case, as on GitHub. Property names and values are compared exactly, and a property with several values matches when one of them is the wanted value. Archived and disabled repos and the knowledge repo itself never match.
+
+To turn it on:
+
+1. Apply the CRDs of this release by hand, see [Install](#install). An older `KnowledgeBase` CRD silently removes the `discovery` block.
+1. Set the chart value `discovery.enabled: true`. Without it the `Discovered` condition is `False` and names the value as soon as a `Source` has to be created or deleted.
+1. Add a [`default`](routing.md) to `.kb/routing.yaml`, or an entry for each repo. A repo that no route covers gets no `Source` and is listed in `unroutedRepositories`. Creating a page also needs the template of the route's `type`.
+1. Add `spec.discovery`.
+
+Discovery runs at start, when the spec changes and every `interval`. After a failure, or while repos wait for a place, it runs again after 5 minutes if that is sooner. It first reads everything it needs. If the repo listing fails or is incomplete, or the routing map or the open PRs cannot be read, it creates and deletes nothing.
+
+**What it can find.** Only repos the writer App is installed on. A repo with the right topic outside the installation does not show up anywhere.
+
+**Who can opt a repo in.** Any admin of a repo the App is installed on can set a topic. That sends the repo's content, private or not, to the model and puts it into the knowledge repo's PRs, where everyone with access to the knowledge repo can read it. To keep that decision with the organization owners, use a custom property that only they can set, or install the App on selected repos only.
+
+### Created Sources
+
+A created `Source` has the default intervals and an owner reference to its `KnowledgeBase`, so deleting the `KnowledgeBase` deletes it too. Its first run is a reconcile, which writes the repo's pages at once; a hand-written `Source` gets its first pages one `reconcileInterval` after its creation. Its name is made from the `KnowledgeBase`, the repo and a hash. If another object has that name, the condition's message names the repo.
+
+- A hand-written `Source` for the same repo and `KnowledgeBase` wins: discovery creates none, and deletes the one it created.
+- Discovery does not change the intervals of an existing `Source`, so you can edit them. A created `Source` whose `repository` or `knowledgeBaseRef` was edited is replaced.
+- To take a created `Source` over, remove its owner reference. Discovery then treats it as hand-written.
+
+### When a repo no longer matches
+
+Discovery deletes the created `Source` when its repo loses a topic or property value, is archived, leaves the App installation or is no longer covered by a route. When `spec.discovery` is removed, it deletes all of the `Source`s it created.
+
+Only the `Source` goes. The pages, the cursor on `kb-state` and an open bot PR stay as they are, and nothing updates or repairs that PR any more. If the repo matches again, it gets a new `Source` that starts with a reconcile.
+
+A renamed repo counts as a new one: it gets a new `Source` and, with a `default` route that uses `{repo}`, a new page. The page under the old name stays until you remove it.
+
+### The limit on new repos
+
+Each new repo opens a PR that someone has to review, so at most 5 created `Source`s per `KnowledgeBase` are onboarding at a time. The other repos wait and follow in alphabetical order. The limit is fixed.
+
+A `Source` holds its place from its creation until its first reconcile has succeeded and its bot PR is merged or closed. If that reconcile opens no PR, the place is free at once. Later PRs of the repo take no place. If an update PR is opened before discovery has seen that the first one was merged, the place stays taken until that PR is closed too.
+
+A first reconcile that keeps failing holds its place on purpose. Otherwise an outage of the model endpoint would let all repos through, and their PRs would open together once it is back. If `waitingRepositories` does not go down, look at `onboardingRepositories`: each repo there has either an open bot PR to review, or a `Source` with the error in `lastError`. To skip a broken repo, remove its topic or property.
 
 ## Webhooks
 
@@ -218,7 +291,7 @@ The bot logins come from `GET /app` and are learned on each knowledge base's fir
 1. Find the open bot PR. If its rebuild box is ticked, rebuild it, see [Rebuilding a bot PR on request](state.md#rebuilding-a-bot-pr-on-request). Otherwise read its `mergeable_state`. A PR that is `behind` is updated with update-branch and a `dirty` one has its conflicting pages regenerated, see [Repairing a bot PR](state.md#repairing-a-bot-pr). Approvals of the review App on any other commit of the PR are dismissed. The checkout commit is the PR's head after the repair, else the default branch head.
 1. Download that commit with `GET /repos/{owner}/{repo}/tarball/{sha}` into a temporary directory, removed after the run. The image has no git.
 1. Read `.kb/routing.yaml` from the default branch head, as the README asks CLI users to pass with `--routing`: the bot branch's copy is as old as its PR.
-1. `plan`, or `reconcile` while one runs [in batches](#batches), or when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery), or when a page was dropped over a token limit that has been raised since, see [Source status](#source-status). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too, except after a raised token limit. That reconcile counts its waits from when `Reconciled` turned `False`, so if an earlier reconcile had already failed, it waits for that backoff first.
+1. `plan`, or `reconcile` while one runs [in batches](#batches), or when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or at once for the first one of a `Source` that [discovery](#discovery) created, or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery), or when a page was dropped over a token limit that has been raised since, see [Source status](#source-status). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too, except for the first reconcile of a `Source` that discovery created and after a raised token limit. The one after a raised limit counts its waits from when `Reconciled` turned `False`, so if an earlier reconcile had already failed, it waits for that backoff first.
 1. `write` against the checkout, then `propose` with the checkout commit as the knowledge base. If the knowledge repo moved meanwhile, the pages are kept or the run is retried soon, see [Serialisation](#serialisation).
 1. Only for a `plan` run whose `propose` opened or updated the PR: `gate` without the review. If it passes, read the review App Secret and the reviewer model key (or exchange the reviewer's token), run `review`, `gate` with the review result, and `approve` with the review App.
 1. A run whose `propose` pushed nothing, while the bot PR head is still the one the controller last pushed, runs `gate` without the review on that head again, with the plan remembered from that push. It does not review or approve, unless this run's repair moved the head: then, unless it regenerated pages from their provenance or a rebuild kept a page of the old head, it runs the full step above on the repaired head, with the plan of the whole range, so the approval the repair dismissed is given again. If the head moved during the run, or the PR was merged or closed, nothing is gated, reviewed or approved: the controller has no plan for what is there now.
@@ -330,7 +403,7 @@ Drop reasons: `signature`, `too_large`, `malformed`, `knowledge_repo`, `bot`, `i
 
 `merge_to_pr` is the time from the earliest source PR merge the webhook saw for a `Source` to the run that opened or updated its knowledge PR and left the cursor at the source HEAD. A batch that leaves pages, or a last batch behind the HEAD, records neither metric. `cursor.staleness` is the time since a run last left the cursor at the source HEAD. Both are kept in memory and start over after a restart, and both are dropped when the `Source` is deleted, so a deleted `Source` stops reporting staleness. `cursor.staleness` carries the source repo only: two `Source`s on the same repo share one series.
 
-Each run is one `controller run` trace with the source, knowledge repo, mode, outcome, PR and, on failure, the stage. Each stage is a child span named after it, carrying the same attributes as the matching CLI command. Keys, JWTs, installation tokens, webhook secrets, model keys and federation tokens are redacted from logs, events, status and spans.
+Each run is one `controller run` trace with the source, knowledge repo, mode, outcome, PR and, on failure, the stage. Each stage is a child span named after it, carrying the same attributes as the matching CLI command. Each discovery run is one `controller discovery` trace with the knowledge repo, the outcome and `okf.discovery.created` and `okf.discovery.deleted`; once it has read everything also `okf.discovery.matched` and `okf.discovery.waiting`. Each created or deleted `Source` is one log line. Keys, JWTs, installation tokens, webhook secrets, model keys and federation tokens are redacted from logs, events, status and spans.
 
 ## Limitations
 

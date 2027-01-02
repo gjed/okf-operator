@@ -306,7 +306,7 @@ okf-operator gate --knowledge-repo acme/kb --pr 12 --plan plan.json --review rev
 
 ### controller
 
-`controller` runs the pipeline as a Kubernetes operator for `KnowledgeBase` and `Source` resources (`okf.dev/v1alpha1`). A GitHub webhook only queues the matching `Source`; every run checks out the knowledge repo from the GitHub tarball API, runs `plan` (or `reconcile`, weekly by default), `write` and `propose` in-process, then `gate`, `review` and `approve` for the PR it pushed. A periodic requeue covers lost webhooks, and runs of one knowledge repo never overlap.
+`controller` runs the pipeline as a Kubernetes operator for `KnowledgeBase` and `Source` resources (`okf.dev/v1alpha1`). A GitHub webhook only queues the matching `Source`; every run checks out the knowledge repo from the GitHub tarball API, runs `plan` (or `reconcile`, weekly by default), `write` and `propose` in-process, then `gate`, `review` and `approve` for the PR it pushed. A periodic requeue covers lost webhooks, and runs of one knowledge repo never overlap. `Source`s are written by hand, or created for every repo with a given topic or custom property, see [Discovery](docs/controller.md#discovery).
 
 ```bash
 helm install okf-operator oci://ghcr.io/gjed/charts/okf-operator \
