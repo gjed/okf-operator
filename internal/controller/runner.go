@@ -324,18 +324,7 @@ func (r *run) pipeline(ctx context.Context) error {
 	// The routing map always comes from the default branch: a bot branch's
 	// copy is as old as its PR and would miss routes added since.
 	rm, err := stage(ctx, r, StageRouting, func(ctx context.Context) (*routing.Map, error) {
-		data, found, err := gate.GitHubReader{Clients: kbRead}.File(ctx, r.kbRepo, h.defHead, routing.DefaultPath)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			return nil, fmt.Errorf("%s is missing from %s@%s", routing.DefaultPath, r.kbRepo, h.defHead)
-		}
-		m, err := routing.Parse(data)
-		if err != nil {
-			return nil, fmt.Errorf("routing map %s: %w", routing.DefaultPath, err)
-		}
-		return m, nil
+		return routingMap(ctx, kbRead, r.kbRepo, h.defHead)
 	})
 	if err != nil {
 		return err
@@ -842,6 +831,22 @@ func (g *githubPRStages) Dismiss(ctx context.Context, head, why string) (int, er
 		}
 		return n, err
 	})
+}
+
+// routingMap reads the routing map of the knowledge repo kbRepo at sha.
+func routingMap(ctx context.Context, clients github.Clients, kbRepo, sha string) (*routing.Map, error) {
+	data, found, err := gate.GitHubReader{Clients: clients}.File(ctx, kbRepo, sha, routing.DefaultPath)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%s is missing from %s@%s", routing.DefaultPath, kbRepo, sha)
+	}
+	m, err := routing.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("routing map %s: %w", routing.DefaultPath, err)
+	}
+	return m, nil
 }
 
 // readPRs is read-only contents, metadata and pull requests on one repo.

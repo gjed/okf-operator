@@ -55,6 +55,10 @@ type Options struct {
 	APIURL      string
 	ToolVersion string
 	Logger      *slog.Logger
+
+	// sharedNames lets a test process run more than one manager:
+	// controller-runtime refuses a controller name it has seen before.
+	sharedNames bool
 }
 
 // enqueueBuffer is how many webhook enqueues may wait for the controller.
@@ -96,6 +100,9 @@ func Run(ctx context.Context, o Options) error {
 		LeaderElectionNamespace: o.LeaderElectionNamespace,
 		// A stopping leader hands over at once instead of after the Lease expires.
 		LeaderElectionReleaseOnCancel: true,
+	}
+	if o.sharedNames {
+		mo.Controller.SkipNameValidation = new(true)
 	}
 	if o.Namespace != "" {
 		mo.Cache = cache.Options{DefaultNamespaces: map[string]cache.Config{o.Namespace: {}}}
@@ -139,6 +146,17 @@ func Run(ctx context.Context, o Options) error {
 		WatchesRawSource(source.Channel(queue, &handler.EnqueueRequestForObject{})).
 		WithOptions(controller.Options{MaxConcurrentReconciles: max(o.Concurrency, 1)}).
 		Complete(rec)
+	if err != nil {
+		return err
+	}
+	// One run at a time, the default: a run must see what the last one created.
+	err = ctrl.NewControllerManagedBy(mgr).
+		Named("discovery").
+		For(&v1alpha1.KnowledgeBase{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Complete(&DiscoveryReconciler{
+			Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recorder: mgr.GetEventRecorder("okf-operator"),
+			APIURL: o.APIURL, Logger: o.Logger, Now: time.Now,
+		})
 	if err != nil {
 		return err
 	}

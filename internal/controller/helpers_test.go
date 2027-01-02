@@ -106,7 +106,7 @@ func newClient(t *testing.T, objs ...client.Object) client.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1alpha1.Source{}).Build()
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithStatusSubresource(&v1alpha1.Source{}, &v1alpha1.KnowledgeBase{}).Build()
 }
 
 // syncBuffer is a log sink safe for concurrent writes.
