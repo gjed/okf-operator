@@ -38,6 +38,15 @@ spec:
         name: knowledge-review-model
   webhookSecretRef:
     name: knowledge-webhook
+  # Creates a Source for every repo of the owner that has all of these topics
+  # and property values, see docs/controller.md. It needs the chart value
+  # discovery.enabled.
+  # discovery:
+  #   owner: example-org
+  #   topics: [okf]
+  #   properties:
+  #     knowledge-base: infra
+  #   interval: 1h
 ---
 apiVersion: okf.dev/v1alpha1
 kind: Source

@@ -68,7 +68,9 @@ For each repository owner a command touches, `okf-operator`:
 
 `gate` and `review` mint the knowledge repo token and the source repo token separately, so the pull requests permission never reaches the source repo, even when both repos share an owner.
 
-Tokens live in memory for one run and are never written to disk. Even when the installation covers the whole organisation, each token only reaches the repos of that run.
+Tokens live in memory for one run and are never written to disk. Even when the installation covers the whole organisation, each token only reaches the repos of that run, with one exception.
+
+The exception is the controller's [discovery](controller.md#discovery), which is off by default. It lists the repos of the writer App's installation and needs a token for all of them. That token has **Metadata** read and no other permission, so it can read names, topics and custom properties but no content. The App needs no new permission. The installation is looked up with `GET /orgs/{owner}/installation`, or `GET /users/{owner}/installation` for a user account.
 
 The private key, the App JWT, the installation tokens and `GITHUB_TOKEN` are redacted from every log line at every log level, and never set as span attributes.
 
