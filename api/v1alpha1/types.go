@@ -107,10 +107,67 @@ type KnowledgeBaseSpec struct {
 	// Limits bound the model work of one run.
 	// +optional
 	Limits *Limits `json:"limits,omitempty"`
+	// Discovery creates a Source for each matching repo the writer App is
+	// installed on. It needs the chart value discovery.enabled.
+	// +optional
+	Discovery *Discovery `json:"discovery,omitempty"`
+}
+
+// Discovery selects the repos that get a Source. A repo matches when it has all
+// of the topics and all of the property values.
+// +kubebuilder:validation:XValidation:rule="(has(self.topics) && size(self.topics) > 0) || (has(self.properties) && size(self.properties) > 0)",message="at least one topic or property is required"
+type Discovery struct {
+	// Owner is the organization or user whose repos are searched.
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9][A-Za-z0-9-]*$`
+	Owner string `json:"owner"`
+	// Topics are the GitHub topics a repo must have, in lower case.
+	// +kubebuilder:validation:items:Pattern=`^[a-z0-9][a-z0-9-]*$`
+	// +listType=set
+	// +optional
+	Topics []string `json:"topics,omitempty"`
+	// Properties are the custom property values a repo must have, compared
+	// exactly. A property with several values matches when one is the value.
+	// +optional
+	Properties map[string]string `json:"properties,omitempty"`
+	// Interval is the time between two runs.
+	// +kubebuilder:default="1h"
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m')",message="interval must be at least 1m"
+	// +optional
+	Interval *metav1.Duration `json:"interval,omitempty"`
+}
+
+// ConditionDiscovered is the result of the last discovery run.
+const ConditionDiscovered = "Discovered"
+
+// KnowledgeBaseStatus is the result of discovery, empty without it. A run that
+// fails before it changes anything only updates the condition.
+type KnowledgeBaseStatus struct {
+	// +optional
+	// +listType=map
+	// +listMapKey=type
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// LastDiscoveryTime is when the last complete discovery finished.
+	// +optional
+	LastDiscoveryTime *metav1.Time `json:"lastDiscoveryTime,omitempty"`
+	// MatchingRepositories counts the repos that match, with or without a route.
+	// +optional
+	MatchingRepositories int32 `json:"matchingRepositories,omitempty"`
+	// OnboardingRepositories are the repos whose created Source holds one of
+	// the places for onboarding.
+	// +optional
+	OnboardingRepositories []string `json:"onboardingRepositories,omitempty"`
+	// WaitingRepositories counts the repos that wait for such a place.
+	// +optional
+	WaitingRepositories int32 `json:"waitingRepositories,omitempty"`
+	// UnroutedRepositories are the first matching repos, in alphabetical order,
+	// that no route covers. The condition's message has their number.
+	// +optional
+	UnroutedRepositories []string `json:"unroutedRepositories,omitempty"`
 }
 
 // KnowledgeBase is one knowledge repository kept in sync by the controller.
 // +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=kb
 // +kubebuilder:printcolumn:name="Repository",type=string,JSONPath=`.spec.repository`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
@@ -118,7 +175,8 @@ type KnowledgeBase struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	Spec KnowledgeBaseSpec `json:"spec"`
+	Spec   KnowledgeBaseSpec   `json:"spec"`
+	Status KnowledgeBaseStatus `json:"status,omitempty"`
 }
 
 // KnowledgeBaseList is a list of KnowledgeBase.
@@ -148,7 +206,8 @@ type SourceSpec struct {
 	RequeueInterval *metav1.Duration `json:"requeueInterval,omitempty"`
 	// ReconcileInterval is the time between two reconcile runs, weekly by
 	// default. 0s disables the schedule; a plan run that requires a
-	// reconcile still starts one.
+	// reconcile still starts one, and a Source that discovery created still
+	// gets its first one.
 	// +kubebuilder:default="168h"
 	// +optional
 	ReconcileInterval *metav1.Duration `json:"reconcileInterval,omitempty"`
@@ -238,6 +297,11 @@ type SourceStatus struct {
 	// page limit; the next run is the next batch.
 	// +optional
 	ReconcileProgress *ReconcileProgress `json:"reconcileProgress,omitempty"`
+	// OnboardedTime is when discovery found the first reconcile of a Source it
+	// created done and its bot branch without an open PR. Until then the Source
+	// holds one of the places for onboarding.
+	// +optional
+	OnboardedTime *metav1.Time `json:"onboardedTime,omitempty"`
 	// DroppedPages are the pages runs dropped. A successful reconcile run
 	// replaces the entries of the pages it looked at; other runs only add and
 	// update entries.

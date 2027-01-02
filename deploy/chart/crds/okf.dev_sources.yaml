@@ -74,7 +74,8 @@ spec:
                 description: |-
                   ReconcileInterval is the time between two reconcile runs, weekly by
                   default. 0s disables the schedule; a plan run that requires a
-                  reconcile still starts one.
+                  reconcile still starts one, and a Source that discovery created still
+                  gets its first one.
                 type: string
               repository:
                 description: Repository is the source repo, owner/name.
@@ -225,6 +226,13 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              onboardedTime:
+                description: |-
+                  OnboardedTime is when discovery found the first reconcile of a Source it
+                  created done and its bot branch without an open PR. Until then the Source
+                  holds one of the places for onboarding.
+                format: date-time
+                type: string
               reconcileProgress:
                 description: |-
                   ReconcileProgress is set between the batches of a reconcile over the
