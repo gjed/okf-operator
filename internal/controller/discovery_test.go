@@ -502,12 +502,13 @@ func TestDiscoveryRemoved(t *testing.T) {
 func TestDiscoveryNeverUsed(t *testing.T) {
 	kb := discoverer("kb")
 	kb.Spec.Discovery = nil
-	f := newDiscovery(t, kb, newSource("hand", "acme/hand", "kb", time.Now()))
+	// Something else can set the same owner reference.
+	f := newDiscovery(t, kb, newSource("hand", "acme/hand", "kb", time.Now()), created(newSource("owned", "acme/owned", "kb", time.Now()), kb))
 	version := f.kb("kb").ResourceVersion
 	if after, _ := f.run(); after != 0 {
 		t.Errorf("next run after %v", after)
 	}
-	f.want("hand")
+	f.want("hand", "owned")
 	if f.kb("kb").ResourceVersion != version || len(f.fake.Requests()) != 0 {
 		t.Error("a KnowledgeBase without discovery caused a write or a GitHub request")
 	}

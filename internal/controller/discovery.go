@@ -111,7 +111,9 @@ func (r *DiscoveryReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			d.manual[strings.ToLower(s.Spec.Repository)] = true
 		}
 	}
-	if kb.Spec.Discovery == nil && len(d.own) == 0 && reflect.DeepEqual(kb.Status, v1alpha1.KnowledgeBaseStatus{}) {
+	// An empty status means discovery never ran or has cleaned up: a Source with
+	// an owner reference to kb is then not one it created.
+	if kb.Spec.Discovery == nil && reflect.DeepEqual(kb.Status, v1alpha1.KnowledgeBaseStatus{}) {
 		return ctrl.Result{}, nil
 	}
 
