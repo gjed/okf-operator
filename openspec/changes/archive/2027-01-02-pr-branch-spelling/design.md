@@ -20,3 +20,4 @@
 ## Risks / Trade-offs
 
 - With a broken routing map a run used to record declined ranges and update a PR that was behind before it failed. It now does neither until the map is fixed. Nothing is lost, because the next good run does both.
+- Approvals of superseded heads cannot wait that long. When the map does not load, the run still looks up the bot PR, dismisses them and then fails. Only the `Source`'s spelling is known then, so a PR under another spelling in the map is not found, as before this change.

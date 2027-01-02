@@ -64,9 +64,12 @@ func TestRunnerUsesTheRoutingMapsSpelling(t *testing.T) {
 	})
 }
 
-func TestRunnerWritesNothingWithoutARoutingMap(t *testing.T) {
+// Without a valid routing map a run only dismisses the review App's approvals
+// of superseded heads.
+func TestRunnerOnlyDismissesWithoutARoutingMap(t *testing.T) {
 	f := newMovedRun(t)
-	f.openBotPR("behind")
+	n := f.openBotPR("behind")
+	approveOldHead(f.fake, n, f.fake.Ref("acme/kb", botBranch))
 	f.fake.AddPullRequest("acme/kb", githubtest.PullRequest{
 		Head: botBranch, Base: "main", State: "closed", Body: "<!-- okf:range .." + strings.Repeat("1", 40) + " -->\n",
 	})
@@ -76,8 +79,11 @@ func TestRunnerWritesNothingWithoutARoutingMap(t *testing.T) {
 		t.Errorf("status = %+v, want a failure at the routing stage", st)
 	}
 	for _, w := range f.fake.Writes() {
-		if !strings.HasSuffix(w, "/access_tokens") {
+		if !strings.HasSuffix(w, "/access_tokens") && !strings.HasSuffix(w, "/dismissals") {
 			t.Errorf("the run wrote: %s", w)
 		}
+	}
+	if got := reviewStates(f.fake, n); got[1] != "APPROVED" || got[2] != "APPROVED" || got[3] != "DISMISSED" {
+		t.Errorf("review states = %v, want only the review App's approval of another commit dismissed", got)
 	}
 }
