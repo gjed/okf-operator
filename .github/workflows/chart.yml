@@ -55,6 +55,23 @@ jobs:
           grep -q '^kind: Ingress$' "$RUNNER_TEMP/all.yaml"
           grep -q '^kind: NetworkPolicy$' "$RUNNER_TEMP/all.yaml"
 
+      - name: Check the discovery permission
+        run: |
+          helm template okf-operator deploy/chart --namespace okf-operator \
+            --set discovery.enabled=true > "$RUNNER_TEMP/discovery.yaml"
+          # The verbs of every ClusterRole and Role rule on sources.
+          verbs() { yq -o=json -I=0 'select(.kind == "ClusterRole" or .kind == "Role") | .rules[] | select(.resources[] == "sources") | .verbs[]' "$1" | sort | xargs; }
+          for f in default all; do
+            if [ "$(verbs "$RUNNER_TEMP/$f.yaml")" != "get list watch" ]; then
+              echo "the $f render has write verbs on sources" >&2
+              exit 1
+            fi
+          done
+          if [ "$(verbs "$RUNNER_TEMP/discovery.yaml")" != "create delete get list watch" ]; then
+            echo "discovery.enabled does not grant exactly create and delete on sources" >&2
+            exit 1
+          fi
+
       - name: Check Secret handling
         run: |
           # The chart references Secrets by name and never creates one.

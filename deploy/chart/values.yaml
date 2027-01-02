@@ -49,6 +49,12 @@ secrets: []
 workloadIdentity:
   enabled: false
 
+# Lets a KnowledgeBase find its source repos on GitHub (its `discovery` block):
+# the controller gets `create` and `delete` on `sources` in the whole cluster.
+# Without it, such a KnowledgeBase reports the missing permission in its status.
+discovery:
+  enabled: false
+
 # OTLP receiver for traces and metrics, for example
 # http://otel-collector.observability:4318. Empty exports nothing.
 otlpEndpoint: ""
