@@ -276,7 +276,9 @@ The receiver SHALL enqueue only for `push` to the default branch, `pull_request`
 
 ### Requirement: Run order
 
-A run SHALL repair the open bot PR, if any, then materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, load the routing map from the default branch, and call in order `plan.Build` (or `reconcile.Build` while a reconcile's progress is recorded, or when one is due by schedule, because `Ready` has reason `ReconcileRequired` or because of a raised token limit), `write.Run` and `propose.Run`. A raised token limit SHALL make a reconcile due, whatever the reconcile interval, `0s` included, while a dropped page, whatever its reason, has a recorded limit lower than the current `limits.maxTokensPerPage`, default included. An entry without a recorded limit SHALL NOT make one due. A reconcile SHALL plan at most `maxPages` `update` and `create` pages a run. One that leaves pages SHALL record its commit and position, and the next run SHALL continue at that commit after that position.
+A run SHALL first load the routing map from the default branch. It SHALL then record declined ranges, repair the open bot PR, if any, materialise the knowledge checkout from the GitHub tarball API at the head of the open bot PR as repaired, else of the default branch, and call in order `plan.Build` (or `reconcile.Build` while a reconcile's progress is recorded, or when one is due by schedule, because `Ready` has reason `ReconcileRequired` or because of a raised token limit), `write.Run` and `propose.Run`. A raised token limit SHALL make a reconcile due, whatever the reconcile interval, `0s` included, while a dropped page, whatever its reason, has a recorded limit lower than the current `limits.maxTokensPerPage`, default included. An entry without a recorded limit SHALL NOT make one due. A reconcile SHALL plan at most `maxPages` `update` and `create` pages a run. One that leaves pages SHALL record its commit and position, and the next run SHALL continue at that commit after that position.
+
+The bot branch, the cursor and the file of declined ranges SHALL have the source repo's name as its entry in `sources` of the routing map spells it, whatever capitalisation the `Source` has.
 
 #### Scenario: Open bot PR
 
@@ -352,6 +354,21 @@ A run SHALL repair the open bot PR, if any, then materialise the knowledge check
 
 - **WHEN** the rebuild box of the open bot PR is ticked, whatever its merge state
 - **THEN** the controller does not call update-branch, pushes the two-parent commit that rebuilds the PR, and the checkout and `propose`'s knowledge base are that commit
+
+#### Scenario: Source spelled differently from the routing map
+
+- **WHEN** the routing map has an entry for `acme/api`, a bot PR from `okf/acme/api` is open and the `Source` has `spec.repository: Acme/API`
+- **THEN** the run finds that PR, repairs it if needed and adds its commit to it
+
+#### Scenario: Declined PR of a Source spelled differently
+
+- **WHEN** that bot PR was closed without merging
+- **THEN** the next run records its ranges in `declined/acme/api`
+
+#### Scenario: Routing map does not load
+
+- **WHEN** the routing map of the default branch does not parse
+- **THEN** the run fails at the stage `routing` and writes nothing to GitHub
 
 ### Requirement: Bot PR repair
 
