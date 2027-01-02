@@ -1,5 +1,6 @@
-# Cluster-wide the controller only reads its own CRDs, writes Source status and
-# records events. Secrets are readable by name only, see `secrets` in values.
+# Cluster-wide the controller only reads its own CRDs, writes their status and
+# records events. With `discovery.enabled` it also creates and deletes Sources.
+# Secrets are readable by name only, see `secrets` in values.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -11,8 +12,13 @@ rules:
     resources: ["knowledgebases", "sources"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["okf.dev"]
-    resources: ["sources/status"]
+    resources: ["knowledgebases/status", "sources/status"]
     verbs: ["get", "update", "patch"]
+  {{- if .Values.discovery.enabled }}
+  - apiGroups: ["okf.dev"]
+    resources: ["sources"]
+    verbs: ["create", "delete"]
+  {{- end }}
   - apiGroups: ["", "events.k8s.io"]
     resources: ["events"]
     verbs: ["create", "patch"]
