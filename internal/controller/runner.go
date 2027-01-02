@@ -239,6 +239,26 @@ func (r *run) pipeline(ctx context.Context) error {
 		return r.fail(StageCredentials, err)
 	}
 
+	knowledge := propose.GitHubKnowledge{Clients: kbRead, Repo: r.kbRepo}
+	var defBranch, defHead string
+	// The routing map always comes from the default branch: a bot branch's
+	// copy is as old as its PR and would miss routes added since.
+	rm, err := stage(ctx, r, StageRouting, func(ctx context.Context) (*routing.Map, error) {
+		var err error
+		if defBranch, defHead, err = knowledge.DefaultBranch(ctx); err != nil {
+			return nil, err
+		}
+		return routingMap(ctx, kbRead, r.kbRepo, defHead)
+	})
+	if err != nil {
+		return err
+	}
+	// The bot branch, the cursor and the declined file have the repo's name as
+	// the routing map spells it, which can differ in case from the Source's.
+	if src := rm.Source(r.source); src != nil {
+		r.source = src.Repo
+	}
+
 	if _, err := stage(ctx, r, StageDeclined, func(ctx context.Context) (int, error) {
 		n, err := recordDeclined(ctx, kbWrite, r.kbRepo, r.source)
 		if n > 0 {
@@ -254,7 +274,6 @@ func (r *run) pipeline(ctx context.Context) error {
 		return r.fail(StageCheckout, err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	knowledge := propose.GitHubKnowledge{Clients: kbRead, Repo: r.kbRepo}
 	repairs := propose.GitHubKnowledge{Clients: kbWrite, Repo: r.kbRepo, Poll: r.MergePoll}
 	key := strings.ToLower(r.kbRepo + " " + r.source)
 	// head is where the run builds: base is the open bot PR's head (after an
@@ -263,21 +282,17 @@ func (r *run) pipeline(ctx context.Context) error {
 	// it is repaired, so base is its old head until then. repaired is true when
 	// this run moved the PR's head, by update-branch or by the repair commit.
 	type head struct {
-		defBranch, defHead, base string
+		base                     string
 		pull                     *propose.Pull
 		dirty, rebuild, repaired bool
 	}
 	h, err := stage(ctx, r, StageCheckout, func(ctx context.Context) (head, error) {
-		defBranch, defHead, err := knowledge.DefaultBranch(ctx)
-		if err != nil {
-			return head{}, err
-		}
 		owner, _, _ := strings.Cut(r.kbRepo, "/")
 		pull, err := knowledge.OpenPull(ctx, owner+":"+propose.Branch(r.source), defBranch)
 		if err != nil {
 			return head{}, err
 		}
-		h := head{defBranch: defBranch, defHead: defHead, base: defHead, pull: pull}
+		h := head{base: defHead, pull: pull}
 		if pull != nil {
 			r.out.PR = &v1alpha1.PullRequest{Number: pull.Number, URL: pull.URL}
 			if propose.RebuildRequested(pull.Body) {
@@ -321,15 +336,6 @@ func (r *run) pipeline(ctx context.Context) error {
 		}
 	}
 
-	// The routing map always comes from the default branch: a bot branch's
-	// copy is as old as its PR and would miss routes added since.
-	rm, err := stage(ctx, r, StageRouting, func(ctx context.Context) (*routing.Map, error) {
-		return routingMap(ctx, kbRead, r.kbRepo, h.defHead)
-	})
-	if err != nil {
-		return err
-	}
-
 	cur := cursor.Reader{Clients: kbRead, KnowledgeRepo: r.kbRepo}
 	differ := plan.GitHubDiffer{Clients: srcRead}
 	// unplanned is true when no plan describes the repaired head.
@@ -344,13 +350,13 @@ func (r *run) pipeline(ctx context.Context) error {
 		}()
 		rep, err := stage(ctx, r, StageRepair, func(ctx context.Context) (*propose.Repaired, error) {
 			in := propose.RepairInput{
-				Knowledge: repairs, Source: r.source, Pull: h.pull, DefBranch: h.defBranch, DefHead: h.defHead, Logger: r.logger,
+				Knowledge: repairs, Source: r.source, Pull: h.pull, DefBranch: defBranch, DefHead: defHead, Logger: r.logger,
 				Regenerate: func(ctx context.Context, conflicts []string, from, to string) (*propose.Regenerated, error) {
 					var err error
 					if repairDir, err = os.MkdirTemp(r.TempDir, "okf-repair-"); err != nil {
 						return nil, err
 					}
-					if err := r.Checkout.Checkout(ctx, kbRead, r.kbRepo, h.defHead, repairDir); err != nil {
+					if err := r.Checkout.Checkout(ctx, kbRead, r.kbRepo, defHead, repairDir); err != nil {
 						return nil, err
 					}
 					tree := reconcile.GitHubTree{Clients: srcRead}
