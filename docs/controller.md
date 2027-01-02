@@ -200,7 +200,7 @@ A Secret that is not listed fails the run with `CredentialsFailed`. Name each na
 
 Model credentials fail at `credentials` for the writer and at `review` for the reviewer.
 
-Failure stages of a run: `knowledgebase`, `credentials`, `declined`, `checkout`, `routing`, `repair`, `plan`, `reconcile`, `write`, `propose`, `gate`, `review`, `approve`, `dismiss`.
+Failure stages of a run: `knowledgebase`, `credentials`, `routing`, `declined`, `checkout`, `repair`, `plan`, `reconcile`, `write`, `propose`, `gate`, `review`, `approve`, `dismiss`.
 
 ### KnowledgeBase status
 
@@ -287,10 +287,10 @@ The bot logins come from `GET /app` and are learned on each knowledge base's fir
 ## A run
 
 1. Read the writer App Secret and the writer model key, or exchange the writer's [workload identity](#workload-identity) token, so that a wrong rule fails before any repository work.
+1. Read `.kb/routing.yaml` from the default branch head, as the README asks CLI users to pass with `--routing`: the bot branch's copy is as old as its PR. If the map has an entry for the repo, its spelling names the bot branch, the cursor and the declined file, even when `spec.repository` has other capitals.
 1. Record declined bot PRs, see [Operator state](state.md#declined-ranges).
 1. Find the open bot PR. If its rebuild box is ticked, rebuild it, see [Rebuilding a bot PR on request](state.md#rebuilding-a-bot-pr-on-request). Otherwise read its `mergeable_state`. A PR that is `behind` is updated with update-branch and a `dirty` one has its conflicting pages regenerated, see [Repairing a bot PR](state.md#repairing-a-bot-pr). Approvals of the review App on any other commit of the PR are dismissed. The checkout commit is the PR's head after the repair, else the default branch head.
 1. Download that commit with `GET /repos/{owner}/{repo}/tarball/{sha}` into a temporary directory, removed after the run. The image has no git.
-1. Read `.kb/routing.yaml` from the default branch head, as the README asks CLI users to pass with `--routing`: the bot branch's copy is as old as its PR.
 1. `plan`, or `reconcile` while one runs [in batches](#batches), or when `reconcileInterval` has passed since the last successful reconcile run (or since the `Source` was created), or at once for the first one of a `Source` that [discovery](#discovery) created, or when `Ready` has reason `ReconcileRequired`, see [Recovery](#recovery), or when a page was dropped over a token limit that has been raised since, see [Source status](#source-status). After a failed reconcile, at any stage, the next run is a `plan`, and the reconcile is retried after as long as it was overdue when it failed, at least `requeueInterval` and at most 24h: with the default `1h` the waits are 1h, 1h, 2h, 4h, 8h, 16h, then 24h each. A `Source` that was already long overdue waits longer from the first failure. `reconcileInterval: 0s` disables these retries too, except for the first reconcile of a `Source` that discovery created and after a raised token limit. The one after a raised limit counts its waits from when `Reconciled` turned `False`, so if an earlier reconcile had already failed, it waits for that backoff first.
 1. `write` against the checkout, then `propose` with the checkout commit as the knowledge base. If the knowledge repo moved meanwhile, the pages are kept or the run is retried soon, see [Serialisation](#serialisation).
 1. Only for a `plan` run whose `propose` opened or updated the PR: `gate` without the review. If it passes, read the review App Secret and the reviewer model key (or exchange the reviewer's token), run `review`, `gate` with the review result, and `approve` with the review App.
