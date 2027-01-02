@@ -22,7 +22,7 @@ The CLI SHALL authenticate with a GitHub App when `--app-id` (or `OKF_GITHUB_APP
 
 ### Requirement: Short-lived installation tokens
 
-In App mode, the CLI SHALL mint an installation token for each repository owner and permission set it accesses at run time and SHALL NOT persist it. Installation tokens SHALL be requested with only the repositories and permissions the command needs.
+In App mode, the CLI SHALL mint an installation token for each repository owner and permission set it accesses at run time and SHALL NOT persist it. Installation tokens SHALL be requested with only the repositories and permissions the command needs. Only the repo listing of the controller's discovery SHALL use a token for a whole installation; that token SHALL carry read-only `metadata` and nothing else, and SHALL be asked for explicitly: a request without repositories SHALL fail.
 
 #### Scenario: Plan permissions
 
@@ -54,6 +54,16 @@ In App mode, the CLI SHALL mint an installation token for each repository owner 
 - **WHEN** `approve` runs with the review App
 - **THEN** it requests one token for the knowledge repo only, with `pull_requests` write and `contents` and `metadata` read, signed with the review App's key
 
+#### Scenario: Discovery permissions
+
+- **WHEN** the controller lists the repos of an installation
+- **THEN** it requests one token for the whole installation with read-only `metadata` and nothing else
+
+#### Scenario: No repositories named
+
+- **WHEN** any other access names no repository of the owner
+- **THEN** no token is requested and the access fails
+
 ### Requirement: Private key never logged
 
 The App private keys, including the review App's, and any token SHALL never appear in logs, span attributes or error messages, at any log level.
@@ -70,7 +80,7 @@ The App private keys, including the review App's, and any token SHALL never appe
 
 ### Requirement: Controller credentials from Secrets
 
-The controller SHALL read each App's ID and private key from a Kubernetes Secret with the keys `app-id` and `private-key`, SHALL keep the key in memory only, and SHALL mint installation tokens with the same per-stage permissions as the CLI. It SHALL read the review App Secret only for the review, approve and dismissal steps, and SHALL resolve each App's bot login from `GET /app`.
+The controller SHALL read each App's ID and private key from a Kubernetes Secret with the keys `app-id` and `private-key`, SHALL keep the key in memory only, and SHALL mint installation tokens with the same per-stage permissions as the CLI. Discovery SHALL use the writer App, with the installation token for the listing and a token with read-only `contents`, `metadata` and `pull_requests` for the knowledge repo. It SHALL read the review App Secret only for the review, approve and dismissal steps, and SHALL resolve each App's bot login from `GET /app`.
 
 #### Scenario: Write path
 
@@ -81,3 +91,27 @@ The controller SHALL read each App's ID and private key from a Kubernetes Secret
 
 - **WHEN** the writer App Secret does not exist
 - **THEN** the run fails at stage `credentials` and no GitHub call is made
+
+#### Scenario: Discovery
+
+- **WHEN** a discovery run finds matching repos
+- **THEN** no token with a permission on their contents has been requested and the review App Secret has not been read
+
+### Requirement: Complete installation listing
+
+The controller SHALL find the App installation of the owner as an organization, and as a user when that answers 404. A listing SHALL count as complete only when every page was read and the number of distinct repos equals the `total_count` of the answers. Anything else SHALL be an error.
+
+#### Scenario: User account
+
+- **WHEN** the owner is a user with the App installed
+- **THEN** the repos of the user's installation are listed
+
+#### Scenario: App not installed
+
+- **WHEN** neither the organization nor the user lookup finds an installation
+- **THEN** the listing fails with an error that names the owner
+
+#### Scenario: Count does not fit
+
+- **WHEN** GitHub answers fewer distinct repos than `total_count`
+- **THEN** the listing fails
