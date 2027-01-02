@@ -205,7 +205,8 @@ func (d *discoveryRun) run(ctx context.Context) error {
 		case s.Status.OnboardedTime != nil:
 		// An update PR opened between the merge of the first PR and this run
 		// looks the same, so the place stays taken until that one is closed too.
-		case s.Status.LastReconcileTime == nil || open[propose.Branch(s.Spec.Repository)]:
+		// The branch has the routing map's spelling of the repo, not GitHub's.
+		case s.Status.LastReconcileTime == nil || open[propose.Branch(rm.Source(s.Spec.Repository).Repo)]:
 			onboarding = append(onboarding, s.Spec.Repository)
 		default:
 			onboarded = append(onboarded, s)

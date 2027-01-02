@@ -590,6 +590,12 @@ func TestDiscoveryLimit(t *testing.T) {
 		"first reconcile without a PR":       {func(f *discoveryFixture) { f.reconciled("b") }, true},
 		"open first PR":                      {func(f *discoveryFixture) { f.reconciled("b"); f.openPR("b", false) }, false},
 		"open PR of the same name in a fork": {func(f *discoveryFixture) { f.reconciled("b"); f.openPR("b", true) }, true},
+		// propose names the branch after the repo as the routing map spells it.
+		"open first PR, spelled as in the routing map": {func(f *discoveryFixture) {
+			f.fake.SetFile("acme/kb", "main", ".kb/routing.yaml", strings.Replace(runRouting, "acme/api", "Acme/B", 1)+strings.TrimPrefix(defaultRoute, "version: 1\n"))
+			f.reconciled("b")
+			f.fake.AddPullRequest("acme/kb", githubtest.PullRequest{Head: propose.Branch("Acme/B"), Base: "main", State: "open"})
+		}, false},
 		"merged first PR": {func(f *discoveryFixture) {
 			f.reconciled("b")
 			f.fake.SetPullState("acme/kb", f.openPR("b", false), "closed", "2027-01-01T00:00:00Z")
