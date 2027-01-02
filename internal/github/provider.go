@@ -30,7 +30,15 @@ type Clients interface {
 type Access struct {
 	Repos       []string
 	Permissions gogithub.InstallationPermissions
+
+	// installation is set by ListInstallation only: an Access that names no
+	// repos must fail rather than get a token for all of them.
+	installation bool
 }
+
+// ListInstallation is the access InstallationRepos needs: read-only metadata
+// of every repository the App is installed on, and nothing else.
+func ListInstallation() Access { return Access{installation: true} }
 
 // ReadContents is the access `plan` needs: read-only contents and metadata.
 func ReadContents(repos ...string) Access {
@@ -125,6 +133,9 @@ func (p *Provider) client(token string) (*gogithub.Client, error) {
 // mint finds the App installation for owner and creates a token limited to
 // the owner's repositories and the requested permissions.
 func (p *Provider) mint(ctx context.Context, owner string) (string, error) {
+	if p.access.installation {
+		return p.mintInstallation(ctx, owner)
+	}
 	var names []string
 	for _, r := range p.access.Repos {
 		o, n, _ := strings.Cut(r, "/")
@@ -150,8 +161,34 @@ func (p *Provider) mint(ctx context.Context, owner string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("find GitHub App installation for %s/%s: %w", owner, names[0], err)
 	}
-	perms := p.access.Permissions
-	tok, _, err := app.Apps.CreateInstallationToken(ctx, inst.GetID(), gogithub.CreateInstallationTokenRequest{
+	return p.token(ctx, app, inst.GetID(), owner, names, p.access.Permissions)
+}
+
+// mintInstallation creates a token for every repository of owner's
+// installation, with read-only metadata whatever the Access says.
+func (p *Provider) mintInstallation(ctx context.Context, owner string) (string, error) {
+	appJWT, err := p.appJWT()
+	if err != nil {
+		return "", err
+	}
+	app, err := p.client(appJWT)
+	if err != nil {
+		return "", err
+	}
+	inst, _, err := app.Apps.GetOrganizationInstallation(ctx, owner)
+	if IsNotFound(err) {
+		inst, _, err = app.Apps.GetUserInstallation(ctx, owner)
+	}
+	if err != nil {
+		return "", fmt.Errorf("find GitHub App installation for %s: %w", owner, err)
+	}
+	return p.token(ctx, app, inst.GetID(), owner, nil, gogithub.InstallationPermissions{Metadata: new("read")})
+}
+
+// token creates an installation token. Without names it covers every
+// repository of the installation.
+func (p *Provider) token(ctx context.Context, app *gogithub.Client, id int64, owner string, names []string, perms gogithub.InstallationPermissions) (string, error) {
+	tok, _, err := app.Apps.CreateInstallationToken(ctx, id, gogithub.CreateInstallationTokenRequest{
 		Repositories: names,
 		Permissions:  &perms,
 	})
@@ -160,9 +197,45 @@ func (p *Provider) mint(ctx context.Context, owner string) (string, error) {
 	}
 	p.secrets.Add(tok.GetToken())
 	p.logger.DebugContext(ctx, "minted installation token",
-		"owner", owner, "installation_id", inst.GetID(), "repositories", names,
+		"owner", owner, "installation_id", id, "repositories", names,
 		"expires_at", tok.GetExpiresAt().Time)
 	return tok.GetToken(), nil
+}
+
+// InstallationRepos returns every repository of owner's App installation, with
+// topics and custom properties. clients must have the access ListInstallation.
+// A listing that may be incomplete is an error: repositories can move between
+// pages while they are read.
+func InstallationRepos(ctx context.Context, clients Clients, owner string) ([]*gogithub.Repository, error) {
+	c, err := clients.ClientFor(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
+	var repos []*gogithub.Repository
+	seen := map[int64]bool{}
+	opts := &gogithub.ListOptions{PerPage: 100}
+	for {
+		page, resp, err := c.Apps.ListRepos(ctx, opts)
+		if err != nil {
+			return nil, fmt.Errorf("list the repositories of the GitHub App installation for %s: %w", owner, err)
+		}
+		if page == nil || page.TotalCount == nil {
+			return nil, fmt.Errorf("list the repositories of the GitHub App installation for %s: the answer has no total_count", owner)
+		}
+		for _, r := range page.Repositories {
+			if !seen[r.GetID()] {
+				seen[r.GetID()] = true
+				repos = append(repos, r)
+			}
+		}
+		if resp.NextPage == 0 {
+			if len(repos) != *page.TotalCount {
+				return nil, fmt.Errorf("list the repositories of the GitHub App installation for %s: got %d of %d", owner, len(repos), *page.TotalCount)
+			}
+			return repos, nil
+		}
+		opts.Page = resp.NextPage
+	}
 }
 
 // AppSlug returns the App's slug from GET /app, signed with the App JWT. Its
