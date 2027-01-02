@@ -367,8 +367,8 @@ The bot branch, the cursor and the file of declined ranges SHALL have the source
 
 #### Scenario: Routing map does not load
 
-- **WHEN** the routing map of the default branch does not parse
-- **THEN** the run fails at the stage `routing` and writes nothing to GitHub
+- **WHEN** the routing map of the default branch does not parse and a bot PR is open from the branch named after the `Source`'s spelling of the repo
+- **THEN** the run dismisses the review App's approvals of every commit but that PR's head, writes nothing else to GitHub and fails at the stage `routing`
 
 ### Requirement: Bot PR repair
 

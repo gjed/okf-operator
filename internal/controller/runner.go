@@ -241,6 +241,10 @@ func (r *run) pipeline(ctx context.Context) error {
 
 	knowledge := propose.GitHubKnowledge{Clients: kbRead, Repo: r.kbRepo}
 	var defBranch, defHead string
+	openPull := func(ctx context.Context) (*propose.Pull, error) {
+		owner, _, _ := strings.Cut(r.kbRepo, "/")
+		return knowledge.OpenPull(ctx, owner+":"+propose.Branch(r.source), defBranch)
+	}
 	// The routing map always comes from the default branch: a bot branch's
 	// copy is as old as its PR and would miss routes added since.
 	rm, err := stage(ctx, r, StageRouting, func(ctx context.Context) (*routing.Map, error) {
@@ -251,6 +255,18 @@ func (r *run) pipeline(ctx context.Context) error {
 		return routingMap(ctx, kbRead, r.kbRepo, defHead)
 	})
 	if err != nil {
+		// Approvals of superseded heads must not wait for a valid map. Without
+		// one, only the Source's spelling of the repo is known.
+		if defBranch != "" {
+			pull, perr := openPull(ctx)
+			if perr != nil {
+				r.logger.WarnContext(ctx, "look up the bot PR", "err", r.secrets.Redact(perr.Error()))
+			} else if pull != nil {
+				if derr := r.dismissSuperseded(ctx, pull, pull.HeadSHA); derr != nil {
+					return derr
+				}
+			}
+		}
 		return err
 	}
 	// The bot branch, the cursor and the declined file have the repo's name as
@@ -287,8 +303,7 @@ func (r *run) pipeline(ctx context.Context) error {
 		dirty, rebuild, repaired bool
 	}
 	h, err := stage(ctx, r, StageCheckout, func(ctx context.Context) (head, error) {
-		owner, _, _ := strings.Cut(r.kbRepo, "/")
-		pull, err := knowledge.OpenPull(ctx, owner+":"+propose.Branch(r.source), defBranch)
+		pull, err := openPull(ctx)
 		if err != nil {
 			return head{}, err
 		}

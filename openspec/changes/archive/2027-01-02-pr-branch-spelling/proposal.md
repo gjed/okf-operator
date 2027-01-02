@@ -9,7 +9,7 @@ This is a fix to the released controller, outside the phases of the plan.
 ## What Changes
 
 - A run loads the routing map first and uses the map's spelling of the repo from then on.
-- A run whose routing map does not load fails before it records declined ranges or touches the bot PR.
+- A run whose routing map does not load fails before it records declined ranges or repairs the bot PR. It still dismisses approvals of superseded heads.
 - Branch names and the paths on `kb-state` stay as they are.
 
 ## Capabilities
