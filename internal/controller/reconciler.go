@@ -111,12 +111,24 @@ func duration(d *metav1.Duration, def time.Duration) time.Duration {
 	return d.Duration
 }
 
-// reconcileBase is the time the next reconcile run is counted from.
-func reconcileBase(s *v1alpha1.Source) time.Time {
+// createdFor reports whether discovery created s for kb. The owner reference
+// is the mark: who removes it takes the Source over.
+func createdFor(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) bool {
+	return slices.ContainsFunc(s.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == kb.UID })
+}
+
+// scheduledAt is when the next scheduled reconcile run is due, and false when
+// the schedule is off. The first one of a Source that discovery created for kb
+// is due since its creation, whatever the interval: that run writes its pages.
+func scheduledAt(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase) (time.Time, bool) {
+	base := s.CreationTimestamp.Time
 	if s.Status.LastReconcileTime != nil {
-		return s.Status.LastReconcileTime.Time
+		base = s.Status.LastReconcileTime.Time
+	} else if createdFor(s, kb) {
+		return base, true
 	}
-	return s.CreationTimestamp.Time
+	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
+	return base.Add(every), every > 0
 }
 
 func requeueInterval(s *v1alpha1.Source) time.Duration {
@@ -235,9 +247,8 @@ func mode(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase, now time.Time) string 
 		}
 		return v1alpha1.ModeReconcile
 	}
-	every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
-	due := reconcileBase(s).Add(every)
-	if every <= 0 || now.Before(due) {
+	due, ok := scheduledAt(s, kb)
+	if !ok || now.Before(due) {
 		return v1alpha1.ModePlan
 	}
 	if planFirst || reconcileFailed(s) && now.Before(retryAt(s, due)) {
@@ -262,11 +273,10 @@ func next(s *v1alpha1.Source, kb *v1alpha1.KnowledgeBase, now time.Time) time.Du
 		at, asked = raisedAt(s, kb)
 	}
 	if !asked {
-		every := duration(s.Spec.ReconcileInterval, DefaultReconcileInterval)
-		if every <= 0 {
+		var ok bool
+		if at, ok = scheduledAt(s, kb); !ok {
 			return d
 		}
-		at = reconcileBase(s).Add(every)
 	}
 	until := at.Sub(now)
 	switch {
